@@ -2531,6 +2531,19 @@ async fn read_splits_rows(
     Ok(values)
 }
 
+/// Does the candidate at `ci`, holding its streak on one unchanging value,
+/// have to wait? It does while a candidate of another layout reads like a
+/// timer (`Candidate::live`).
+fn yields_to_a_live_timer(cands: &[Candidate], ci: usize, t: i64) -> bool {
+    let layout = cands[ci].layout;
+    cands.iter().any(|c| c.layout != layout && c.live(t))
+}
+
+/// A timer between attempts shows 0.00 or a start offset of a few seconds;
+/// an unchanging value under this is a timer at rest, one at or over it a
+/// frozen finish or some other time the pane prints.
+const AT_REST_BELOW_MS: i64 = 10_000;
+
 /// One position where a timer might be: a layout plus a pixel offset.
 struct Candidate {
     layout: usize,
@@ -2539,6 +2552,8 @@ struct Candidate {
     streak: u32,
     /// Last parsed value and the frame time it was seen at.
     last: Option<(i64, i64)>,
+    /// Has the value changed within the current streak?
+    moved: bool,
 }
 
 impl Candidate {
@@ -2553,13 +2568,37 @@ impl Candidate {
             (Some(_), None) => true,
             _ => false,
         };
+        let changed = matches!((v, self.last), (Some(v), Some((p, _))) if v != p);
+        let fresh = self.last.is_none();
         self.last = v.map(|v| (v, t));
         if consistent {
             self.streak += 1;
+            self.moved = !fresh && (self.moved || changed);
         } else {
             self.streak = 0;
+            self.moved = false;
         }
         consistent
+    }
+
+    /// A streak on one unchanging value of ten seconds or more: not a timer
+    /// at rest, which shows 0.00 or its start offset (his counts down from
+    /// -5.00 and sits at "5.00" between attempts). A timer reads
+    /// like this when it is paused or finished; so does any other time the
+    /// pane prints. On 2026-11-30 the marathon layout's crop lay over the
+    /// "Sum of Best Segments" row of the Ninja Gaiden pane that followed the
+    /// marathon, read 11:31.5 five times and took the lock, while the layout
+    /// holding the real timer at rest was still five looks short of the ten
+    /// a switch needs. A lock that parses is never judged again, so eleven
+    /// attempts went by unseen.
+    fn stuck(&self) -> bool {
+        self.streak > 0 && !self.moved && self.last.is_some_and(|(v, _)| v >= AT_REST_BELOW_MS)
+    }
+
+    /// Reading like a timer right now: at rest, or changing, on at least
+    /// two looks running, the last of them within five seconds of `t`.
+    fn live(&self, t: i64) -> bool {
+        self.streak >= 2 && !self.stuck() && self.last.is_some_and(|(_, lt)| t - lt <= 5000)
     }
 }
 
@@ -2790,6 +2829,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             regs: r.clone(),
             streak: 0,
             last: None,
+            moved: false,
         });
         // The found layout sits where the finder puts it and nowhere else.
         if i == found_layout {
@@ -2803,6 +2843,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     regs: sr,
                     streak: 0,
                     last: None,
+                    moved: false,
                 });
             }
         }
@@ -3683,6 +3724,9 @@ pub async fn run(cfg: Config) -> Result<()> {
             // The centre line of the winner's digits, in the union's pixels:
             // what a competing layout's crop has to hold.
             let mut winner_cy: Option<i32> = None;
+            // A candidate that reached its streak on one unchanging value:
+            // it wins only if no other layout reads like a timer (below).
+            let mut stuck_winner: Option<(usize, String, Option<i32>)> = None;
             // Lock by board. A marathon board is tracked by its rows, not its
             // timer, and on the race board the timer's digits sit where no
             // crop holds them without cutting a digit or taking the logo
@@ -3829,13 +3873,51 @@ pub async fn run(cfg: Config) -> Result<()> {
                 // same scene, so an overlapping rectangle of another layout
                 // can't win merely by being tried first.
                 let need = lock.need(c.layout, active_layout);
-                if c.observe(v, t) && c.streak >= need && winner.is_none() {
-                    winner = Some((ci, rd.clone()));
-                    winner_cy = ink_extent(&proc, bbox.map(|b| b.0), pre.upscale)
+                if c.observe(v, t) && c.streak >= need {
+                    let cy = ink_extent(&proc, bbox.map(|b| b.0), pre.upscale)
                         .map(|e| crop.1 as i32 + e.cy());
+                    if c.stuck() {
+                        if stuck_winner.is_none() {
+                            stuck_winner = Some((ci, rd.clone(), cy));
+                        }
+                    } else if winner.is_none() {
+                        winner = Some((ci, rd.clone()));
+                        winner_cy = cy;
+                    }
                 }
                 if c.layout == active_layout && c.off == active_off {
                     text = rd;
+                }
+            }
+            // An unchanging value takes the lock only where no other layout
+            // reads like a timer: a frozen finish with nothing beside it
+            // locks as it always did, a printed time beside a timer at rest
+            // or running waits for that timer to win or to go away.
+            if winner.is_none() {
+                if let Some((ci, rd, cy)) = stuck_winner {
+                    let waits = yields_to_a_live_timer(&cands, ci, t);
+                    debug!(
+                        "an unchanging {rd:?} on {:?} {}; other positions: {}",
+                        layout_names[cands[ci].layout],
+                        if waits { "waits" } else { "takes the lock" },
+                        cands
+                            .iter()
+                            .filter(|c| c.layout != cands[ci].layout && c.last.is_some())
+                            .map(|c| format!(
+                                "{}{:?} {:?} x{}{}",
+                                layout_names[c.layout],
+                                c.off,
+                                c.last.map(|l| l.0),
+                                c.streak,
+                                if c.moved { " moved" } else { "" }
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    if !waits {
+                        winner = Some((ci, rd));
+                        winner_cy = cy;
+                    }
                 }
             }
             // No configured crop read a timer on this probe, and nothing holds
@@ -8175,6 +8257,7 @@ mod tests {
             regs: regs(),
             streak: 0,
             last: None,
+            moved: false,
         };
         assert!(c.observe(Some(10_000), 0));
         assert!(c.observe(Some(10_500), 500)); // advancing with the clock
@@ -8184,6 +8267,58 @@ mod tests {
         assert!(!c.observe(Some(500_000), 13_000)); // garbage jump
         assert_eq!(c.streak, 0);
         assert!(!c.observe(None, 13_500));
+    }
+    /// A printed time (the Sum of Best row under another layout's crop)
+    /// does not take the lock from a timer at rest or one that is running;
+    /// alone on screen, a frozen value still locks.
+    #[test]
+    fn an_unchanging_value_waits_for_a_layout_that_reads_like_a_timer() {
+        let cand = |layout| Candidate {
+            layout,
+            off: (0, 0),
+            regs: regs(),
+            streak: 0,
+            last: None,
+            moved: false,
+        };
+        let mut cands = vec![cand(0), cand(1)];
+        // Layout 1 over the Sum of Best row, layout 0 on the idle timer.
+        for i in 0..5 {
+            cands[1].observe(Some(691_500), i * 500);
+            // His idle timer sits at its start offset, read as 5.00.
+            cands[0].observe(Some(5000), i * 500);
+        }
+        assert!(cands[1].stuck());
+        assert!(!cands[0].stuck() && cands[0].live(2000));
+        assert!(yields_to_a_live_timer(&cands, 1, 2000));
+        assert!(!yields_to_a_live_timer(&cands, 0, 2000));
+        // The same against a running timer.
+        cands[0] = cand(0);
+        for i in 0..3 {
+            cands[0].observe(Some(4000 + i * 500), 2500 + i * 500);
+        }
+        assert!(cands[0].live(3500));
+        assert!(yields_to_a_live_timer(&cands, 1, 3500));
+        // The other layout reads nothing, or another frozen value, or read
+        // long ago: the frozen value is the only timer there is.
+        cands[0].observe(None, 4000);
+        assert!(!yields_to_a_live_timer(&cands, 1, 4000));
+        cands[0] = cand(0);
+        for i in 0..3 {
+            cands[0].observe(Some(47_600), 4500 + i * 500);
+        }
+        assert!(!yields_to_a_live_timer(&cands, 1, 5500));
+        cands[0] = cand(0);
+        cands[0].observe(Some(0), 6000);
+        cands[0].observe(Some(0), 6500);
+        assert!(yields_to_a_live_timer(&cands, 1, 7000));
+        assert!(!yields_to_a_live_timer(&cands, 1, 20_000));
+        // A value that moved and then froze (a finish) is not stuck.
+        let mut c = cand(0);
+        c.observe(Some(700_000), 0);
+        c.observe(Some(700_500), 500);
+        c.observe(Some(700_500), 1000);
+        assert!(!c.stuck());
     }
     /// The pane at a frozen timer: a finished board has the value in a
     /// split row (11:21.2 over a timer at 11:21.21), a paused one has only
