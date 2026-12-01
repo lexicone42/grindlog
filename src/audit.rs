@@ -563,14 +563,17 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
         .with_context(|| format!("reading boards-{vod}.jsonl"))?;
     let obs = std::fs::read_to_string(dir.join(format!("obs-{vod}.jsonl"))).unwrap_or_default();
     let mut clock = crate::sanity::Monotone::new();
-    let reads: Vec<(i64, i64)> = obs
+    // With each reading, where the clock that made it began: what the run
+    // loop tells the tracker before every pass (`Marathon::watched_from`).
+    let reads: Vec<(i64, i64, Option<i64>)> = obs
         .lines()
         .filter_map(|l| serde_json::from_str::<LoggedObs>(l).ok())
         .filter_map(|o| o.parsed_ms.map(|v| (o.t_ms, v)))
-        .filter_map(|(t, v)| clock.push(t, v).map(|v| (t, v)))
+        .filter_map(|(t, v)| clock.push(t, v).map(|v| (t, v, clock.since())))
         .collect();
     let mut next = 0usize;
     let mut last: Option<(i64, i64)> = None;
+    let mut since: Option<i64> = None;
     let mut out = Vec::new();
     for line in boards.lines() {
         let Ok(b) = serde_json::from_str::<LoggedBoard>(line) else {
@@ -578,6 +581,7 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
         };
         while next < reads.len() && reads[next].0 <= b.t_ms {
             last = Some((reads[next].1, reads[next].0));
+            since = reads[next].2;
             next += 1;
         }
         out.push(Pass {
@@ -585,6 +589,7 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
             total_ms: last
                 .filter(|(_, seen)| b.t_ms - seen <= 30_000)
                 .map(|(v, _)| v),
+            watched_from_ms: since,
             board: Board {
                 title: b.title,
                 subtitle: None,
@@ -951,6 +956,7 @@ mod tests {
         Pass {
             at_ms,
             total_ms: None,
+            watched_from_ms: None,
             board: Board {
                 title: Some("Arcathlon".into()),
                 subtitle: None,

@@ -2187,6 +2187,7 @@ async fn track_marathon(
     health: &mut db::SessionHealth,
     at_ms: i64,
     total_ms: Option<i64>,
+    watched_from_ms: Option<i64>,
     keep: &mut MarathonKeep,
 ) -> bool {
     // The tracker set aside for a drop counts as the one in force for
@@ -2384,6 +2385,10 @@ async fn track_marathon(
     let Some(m) = state.as_mut() else {
         return false;
     };
+    // Where the clock this session follows began: a session that has watched
+    // the total since zero has watched every game on the board finish,
+    // however late it first reads the rows.
+    m.watched_from(watched_from_ms);
     let completions = m.observe(board, at_ms, total_ms);
     keep.save(m, at_ms);
     let unmatched = m.unmatched();
@@ -4384,6 +4389,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 &mut health,
                                 at_ms,
                                 marathon_total(last_timer_seen, t),
+                                timer_clock.since(),
                                 &mut marathon_keep,
                             )
                             .await;
@@ -5319,6 +5325,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         &mut health,
                         at_ms,
                         marathon_total(last_timer_seen, t),
+                        timer_clock.since(),
                         &mut marathon_keep,
                     )
                     .await;
