@@ -125,4 +125,4 @@ for _ in $(seq 1 40); do
 done
 [ -n "${new:-}" ] && [ "$new" != "$pid" ] || { echo "the bot did not come back; check logs/live.log" >&2; exit 1; }
 sleep 3
-echo "== new pid $new: $(tail -3 logs/live.log | sed 's/\x1b\[[0-9;]*m//g' | grep -oE 'tracking .*|arcus is .*|session #[0-9]+ opened.*' | tail -1)"
+echo "== new pid $new: $(tail -3 logs/live.log | sed 's/\x1b\[[0-9;]*m//g' | grep -aoE 'tracking .*|arcus is .*|session #[0-9]+ opened.*' | tail -1)"

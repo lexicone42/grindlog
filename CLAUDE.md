@@ -225,6 +225,10 @@ client (aws-lc, through rustls) compiles from source once per target dir.
 - `pkill -f`/`pgrep -f` patterns must not appear literally in the same
   command line (`ngtwitchtimer --config live.toml ru[n]`), or they match the
   shell running them.
+- Read `logs/live.log` with `grep -a`. The 2026-11-27 reboot left a run of
+  NUL bytes in it, and GNU grep (the one cron finds) then calls the file
+  binary and silently drops every line after them; `-c` and `-q` still
+  answer, which hides it.
 
 ## The glyph reader
 

@@ -110,4 +110,4 @@ q "SELECT s.id, COALESCE(date(s.started_at_ms/1000,'unixepoch','localtime'),'?')
 
 echo
 echo "Session-close lines carry the counts; grep them with:"
-echo "  grep 'identity ' logs/live.log | tail"
+echo "  grep -a 'identity ' logs/live.log | tail"

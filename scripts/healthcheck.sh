@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dead-man check for the live deployment, for a ten-minute cron (see
-# crontab.example). Each pass reads eighteen signals:
+# crontab.example). Each pass reads nineteen signals:
 #
 #   database      ninja-gaiden.db opens and answers a query
 #   tracker-churn at most two board-tracker rebuilds in the last hour
@@ -17,7 +17,9 @@
 #               frames (a moved pane reads garbage and files nothing)
 #   tracker-echo  under two of today's board rows carry the previous run's time
 #               to the second (a comparison filed as a finish)
-#   site-stale    while a session is open, the public page is under 30 min old
+#   site-stale    while a session is open, the public page is under 30 min old,
+#               or the session itself is (the first deploy after going live
+#               lands minutes in, and the nightly page is hours old till then)
 #   recording-idle a session open two hours or more has filed a run, unless
 #               neither a running timer is being read (the race clock test
 #               over five minutes) nor another game's title has been on the
@@ -47,6 +49,10 @@
 #               (else the build or an upload failed) and printed no "!!!"
 #               line (build-site.sh's "per-day feed not built"). Older
 #               entries are the daily summary's business
+#   deploy-failing fewer than two deploys in a row have failed since the last
+#               one that reached "live:" (every entry in logs/deploy.log, not
+#               only the last 20 minutes': a deploy failing every ten minutes
+#               is always in progress or just replaced when "deploy" looks)
 #
 # A failing signal is reported at most once an hour (logs/health-state/<signal>
 # remembers the last alert) and once more, as an all-clear, when it recovers.
@@ -234,20 +240,55 @@ elif [ "$age" -gt 1200 ]; then
   check deploy 0 "last deploy $((age / 60)) min ago"
 elif printf '%s' "$entry" | grep -q '^!!!'; then
   check deploy 1 "deploy $((age / 60)) min ago: $(printf '%s' "$entry" | grep -m1 '^!!!' | cut -c1-200)"
-elif printf '%s' "$entry" | grep -qi 'not building\|^error\|command not found\|No such file'; then
+elif printf '%s' "$entry" | grep -qi 'not building\|^error\|error occurred\|command not found\|No such file'; then
   # A deploy that dies in its first seconds leaves neither "!!!" nor "live:",
   # and "started N min ago did not reach live:" below waits five minutes —
   # which two ten-minute crons can straddle every time. 2026-09-17: the
   # report's JSON had a log line in front of it and every deploy for two and
   # a half hours failed at "report JSON is not valid; not building" with no
   # alert. The failure text is the signal.
-  check deploy 1 "deploy $((age / 60)) min ago failed: $(printf '%s' "$entry" | grep -mi1 'not building\|^error\|command not found\|No such file' | cut -c1-160)"
+  check deploy 1 "deploy $((age / 60)) min ago failed: $(printf '%s' "$entry" | grep -mi1 'not building\|^error\|error occurred\|command not found\|No such file' | cut -c1-160)"
 elif printf '%s' "$entry" | grep -q '^live: '; then
   check deploy 0 "deploy $((age / 60)) min ago finished"
 elif [ "$age" -gt 300 ]; then
   check deploy 1 "deploy started $((age / 60)) min ago did not reach 'live:' (tail $DEPLOY_LOG)"
 else
   check deploy 0 "deploy in progress, started ${age}s ago"
+fi
+
+# --- deploy-failing: deploys that keep failing. The check above looks only
+# at an entry started within 20 minutes, and a failing deploy every ten
+# minutes is always either in progress or just replaced by the next one when
+# it looks: from 2026-11-19 to 11-25 every deploy died on "An error occurred
+# (SignatureDoesNotMatch) ... Signature expired" (the clock was 412 s slow),
+# 906 such lines, the site frozen for a week, and the deploy signal fired
+# once. Here every entry counts: the run of entries since the last one that
+# reached "live:", leaving out the newest while it may still be running
+# (under five minutes old). Two or more in a row is the alarm, naming the
+# first error line of the newest failure.
+deploys=$(awk '
+  function flush() { if (have) printf "%s\t%d\t%s\n", start, ok, err }
+  /^=== .* deploy start$/ { flush(); have = 1; ok = 0; err = ""; start = $2; next }
+  /^live: / { ok = 1 }
+  err == "" && (/[Ee]rror occurred|^[Ee]rror|not building|command not found|No such file|^!!!/) { err = $0; gsub(/\r|\t/, " ", err) }
+  END { flush() }' "$DEPLOY_LOG" 2>/dev/null)
+failed=0 first_fail="" last_err=""
+newest=1
+while IFS=$'\t' read -r dstart dok derr; do
+  [ -n "$dstart" ] || continue
+  if [ "$newest" = 1 ]; then
+    newest=0
+    de=$(date -d "$dstart" +%s 2>/dev/null || echo 0)
+    [ "$dok" = 0 ] && [ $((now - de)) -lt 300 ] && continue
+  fi
+  [ "$dok" = 1 ] && break
+  failed=$((failed + 1)); first_fail=$dstart
+  [ -n "$last_err" ] || last_err=${derr:-no error line, no live: line}
+done < <(printf '%s\n' "$deploys" | tac)
+if [ "$failed" -ge 2 ]; then
+  check deploy-failing 1 "the last $failed deploys failed (since $first_fail; the site is not being updated): $(printf '%s' "$last_err" | cut -c1-160)"
+else
+  check deploy-failing 0 "$failed failed deploy(s) since the last good one"
 fi
 
 # --- board tracker: churn and stall on a marathon board (the race board, an
@@ -422,7 +463,7 @@ fi
 # has been failing (see deploy above) or a cron that is not running. The
 # page's address is the last "live:" line a deploy wrote, so nothing here
 # names the site.
-site=$(grep '^live: ' "$DEPLOY_LOG" 2>/dev/null | tail -1 | awk '{print $2}')
+site=$(grep -a '^live: ' "$DEPLOY_LOG" 2>/dev/null | tail -1 | awk '{print $2}')
 
 # --- clock: the box against the public site's HTTP Date. A reboot without a
 # time daemon came up five minutes behind; the deploy's uploads went through
@@ -475,8 +516,22 @@ if [ "$open" -gt 0 ] && [ -n "$site" ] && command -v jq >/dev/null; then
   gen=${gen:-0}; gen=${gen%.*}
   if [ "$gen" -gt 0 ] 2>/dev/null; then
     page_age=$(( now - gen / 1000 ))
-    if [ "$page_age" -gt 1800 ]; then
-      check site-stale 1 "the public page was built $((page_age / 60)) min ago with the stream up"
+    # Stale counts from the later of the build and the session's start: the
+    # page is the nightly build until the first deploy after going live, and
+    # that deploy lands some minutes in, so the check at 10:00 or 10:10 of
+    # every broadcast day read a ten-hour-old page "with the stream up" and
+    # alerted, then cleared ten minutes later (43 times from 2026-09-18 to
+    # 11-30). A page still not rebuilt half an hour after going live alerts.
+    ssec=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "SELECT MAX(started_at_ms) / 1000 FROM sessions WHERE ended_at_ms IS NULL AND source='hls'" 2>/dev/null)
+    case $ssec in ''|*[!0-9]*) ssec=0 ;; esac
+    stale=$page_age
+    [ "$ssec" -gt $(( gen / 1000 )) ] && stale=$(( now - ssec ))
+    if [ "$stale" -gt 1800 ]; then
+      if [ "$ssec" -gt $(( gen / 1000 )) ]; then
+        check site-stale 1 "the public page has not been rebuilt in the $((stale / 60)) min since the stream went live (built $((page_age / 60)) min ago)"
+      else
+        check site-stale 1 "the public page was built $((page_age / 60)) min ago with the stream up"
+      fi
     else
       check site-stale 0 "public page $((page_age / 60)) min old"
     fi
