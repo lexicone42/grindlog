@@ -5,6 +5,13 @@
 #
 #   jq -c --arg tz "America/Los_Angeles" -f scripts/api-latest.jq report.json
 
+# The season best: what the report carries from outside the tracked runs,
+# and in a configured season the best finish tracked in it, if faster.
+def season_best:
+  if (.seasons // [] | length) > 1
+  then ([.baseline_best_ms, (.seasons | last | .best_ms)] | map(select(. != null)) | min)
+  else .baseline_best_ms end;
+
 def fmt: if . == null then null else
   ((. / 100 | round) as $t | ($t / 600 | floor) as $m | ($t - $m * 600) as $r
    | ($r / 10 | floor) as $s | ($r - $s * 10) as $d
@@ -46,9 +53,9 @@ def fmt: if . == null then null else
     note: "the streamer's local day at build time; after the nightly build this is the day that just closed"
   },
   records: {
-    season_best_ms: .baseline_best_ms,
-    season_best: (.baseline_best_ms | fmt),
-    season_best_source: "the year-labelled row of the LiveSplit layout when it has been read, else the configured baseline",
+    season_best_ms: season_best,
+    season_best: (season_best | fmt),
+    season_best_source: "the year-labelled row of the LiveSplit layout when it has been read, else the configured baseline; in a season the deployment has configured a start for (report.json `seasons`), the faster of that row, if read since, and the best finish tracked in the season",
     best_tracked_ms: ($best.time_ms),
     best_tracked: ($best.time_ms | fmt),
     best_tracked_at_ms: ($best.at_ms),

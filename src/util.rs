@@ -23,6 +23,15 @@ pub fn local_day_start_ms() -> i64 {
         .unwrap_or_else(|| now.timestamp_millis() - 86_400_000)
 }
 
+/// Unix ms of local midnight at the start of `day` ("2026-11-25").
+pub fn local_day_ms(day: &str) -> Option<i64> {
+    let d = chrono::NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").ok()?;
+    Local
+        .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+        .earliest()
+        .map(|dt| dt.timestamp_millis())
+}
+
 pub fn date_of_ms(ms: i64) -> String {
     match Local.timestamp_millis_opt(ms).single() {
         Some(dt) => dt.format("%Y-%m-%d").to_string(),

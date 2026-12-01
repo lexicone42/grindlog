@@ -62,8 +62,10 @@ attempts the runner really made; `attempts` is how many the bot captured.
   streamer's local day at build time; after the nightly build it is the day
   that just closed until the next live build.
 - `records` — `season_best_ms` (the year-labelled row of the layout when it
-  has been read, else the configured baseline; `season_best_source` says
-  which in words), `best_tracked_ms` (the fastest finish the bot has
+  has been read, else the configured baseline; in a season the deployment
+  has configured a start for, the faster of that row, if read since the
+  season began, and the best finish tracked in it; `season_best_source`
+  says which in words), `best_tracked_ms` (the fastest finish the bot has
   recorded, with `best_tracked_at_ms` and `best_tracked_livesplit_attempt`),
   `sum_of_best_ms` (the layout's own Sum of Best row), `references`
   (`[{label, ms, time}]`: the world record and the lifetime PB).
@@ -93,7 +95,12 @@ attempts the runner really made; `attempts` is how many the bot captured.
 The report without `runs`, `splits_by_run` and `recent_runs`, and with
 sessions' diagnostic `events` removed. Keys: `current_game`,
 `current_category`, `record_label`, `references`, `baseline_best_ms` (=
-season best), `ls_pb_ms`, `ls_sob_ms`, `day_offset_minutes`, `acts`,
+season best from outside the tracked runs: the layout's row or the
+configured baseline; null in a later season until the row is read),
+`seasons` (oldest first, one per season of his splits file: `index`,
+`start_ms`/`end_ms` (null = open), `first_run_ms`, `last_run_ms`,
+`attempts`, `finished`, `best_ms`, `baseline_best_ms`, `pb_history`,
+`golds`), `ls_pb_ms`, `ls_sob_ms`, `day_offset_minutes`, `acts`,
 `summaries` (per game/category totals), `today`, `daily`
 (`[{day, attempts, finished, resets, best_ms, first_no, last_no}]`, oldest
 first), `death_chart`, `survival` (note: here the count field is named

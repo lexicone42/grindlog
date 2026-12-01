@@ -255,6 +255,12 @@
   .gamehead { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 26px 0 12px; }
   .gamehead h2 { margin: 0; font-size: 19px; }
   .gamehead .subnote { margin: 0; flex-basis: 100%; }
+  /* Which season the records, the finish chart and the golds are of. */
+  .seasons { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: 12.5px; color: var(--muted); }
+  .seasons a { color: var(--ink2); text-decoration: none; padding: 2px 9px; border: 1px solid var(--hairline); border-radius: 3px; }
+  .seasons a:hover { color: var(--ink); border-color: var(--series); }
+  .seasons a[aria-current] { color: var(--ink); border-color: var(--gold); background: var(--gold-soft); }
+  .seasons a:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
 
   /* ---------- the other games ---------- */
   a.chip { text-decoration: none; }
@@ -339,6 +345,7 @@
     <h2 id="tracked-name"></h2>
     <span class="chip" id="chip-cat"></span>
     <p class="subnote" id="tracked-note">The game this tracker follows in full: every attempt, split and reset.</p>
+    <nav class="seasons" id="seasons" aria-label="Season" hidden></nav>
   </div>
 
   <section class="card" id="heartbeat-card" hidden>
@@ -464,6 +471,45 @@ __DATA__
 
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
+
+/* Seasons. He resets his splits file every few months, and the record to
+   beat, the record progression and the golds start over with it. The page
+   shows one season of those at a time, the season in force unless the
+   address says otherwise (?season=1, ?season=all); attempts, streaks, the
+   death chart and the daily log are of every run either way. */
+const SEASONS = D.seasons || [];
+const seasonOf = ms => SEASONS.find(s =>
+  (s.start_ms == null || ms >= s.start_ms) && (s.end_ms == null || ms < s.end_ms));
+// A record in its own season, whichever season is on show.
+const EVERY_PB = D.pb_history, EVERY_BASELINE = D.baseline_best_ms;
+const isRecordRun = r => {
+  const s = seasonOf(r.started_at_ms);
+  const hist = s ? s.pb_history : EVERY_PB;
+  const base = s ? s.baseline_best_ms : EVERY_BASELINE;
+  return hist.some(p => p.attempt_number === r.attempt_number)
+    && (base == null || r.final_time_ms < base);
+};
+// The season on show; null with a single season, or with all of them.
+let VIEW = null, VIEW_ALL = false;
+(function pickSeason() {
+  if (SEASONS.length < 2) return;
+  let q = null;
+  try { q = new URLSearchParams(location.search).get('season'); } catch (e) {}
+  if (q === 'all') {
+    // Every season at once: the first one's outside baseline still stands.
+    VIEW_ALL = true;
+    D.baseline_best_ms = SEASONS[0].baseline_best_ms;
+    return;
+  }
+  const n = q != null && /^\d+$/.test(q) ? +q : 0;
+  VIEW = SEASONS[n >= 1 && n <= SEASONS.length ? n - 1 : SEASONS.length - 1];
+  D.pb_history = VIEW.pb_history;
+  D.golds = VIEW.golds;
+  D.baseline_best_ms = VIEW.baseline_best_ms;
+  D.finishes = (D.finishes || []).filter(f => seasonOf(f.started_at_ms) === VIEW);
+  // His own sum of best is read off the layout now: the current season's.
+  if (VIEW !== SEASONS[SEASONS.length - 1]) D.ls_sob_ms = null;
+})();
 
 const fmt = ms => {
   if (ms == null) return '—';
@@ -643,11 +689,29 @@ function renderUpdated() {
   chip.title = `Built ${new Date(D.generated_at_ms).toLocaleString()}`;
 }
 
+/* which season */
+(function seasonNav() {
+  if (SEASONS.length < 2) return;
+  const el = document.getElementById('seasons');
+  const span = s => s.first_run_ms == null ? 'no runs yet'
+    : s.end_ms == null ? `since ${dshort(s.first_run_ms)}`
+    : `${dshort(s.first_run_ms)} to ${dshort(s.last_run_ms)}`;
+  const link = (href, text, on) => `<a href="${href}"${on ? ' aria-current="true"' : ''}>${text}</a>`;
+  const last = SEASONS.length - 1;
+  el.innerHTML = '<span>Records, the finish chart and golds are of</span>' +
+    SEASONS.map((s, i) => [s, i]).reverse().map(([s, i]) =>
+      link(i === last ? '?' : `?season=${i + 1}`,
+        `${i === last ? 'this season' : `season ${i + 1}`} · ${span(s)}`, VIEW === s)).join('') +
+    link('?season=all', 'every season', VIEW_ALL);
+  el.hidden = false;
+})();
+
 /* hero: PB + tiles */
 const pbRow = D.pb_history[D.pb_history.length - 1];
 const s = D.summaries.find(x => x.game === D.current_game) || D.summaries[0] || {};
 const LABEL = D.record_label || 'PB';
-const trackedBest = pbRow ? pbRow.time_ms : s.best_ms;
+// The summary's best is of every run: not a season's with no finish yet.
+const trackedBest = pbRow ? pbRow.time_ms : (VIEW ? null : s.best_ms);
 const baseline = D.baseline_best_ms;
 // The record may predate tracking (read off the LiveSplit comparison).
 const recordMs = baseline != null && trackedBest != null
@@ -655,7 +719,7 @@ const recordMs = baseline != null && trackedBest != null
 // Fastest-runs board: all tracked finishes plus the pre-tracking record.
 const board = [...(D.finishes || [])]
   .map(f => ({ t: f.final_time_ms, who: `${[runNo(f), dshort(f.started_at_ms)].filter(Boolean).join(' · ')}` }));
-if (baseline != null) board.push({ t: baseline, who: 'pre-tracking' });
+if (baseline != null) board.push({ t: baseline, who: VIEW && VIEW.index > 0 ? 'his comparison' : 'pre-tracking' });
 board.sort((a, b) => a.t - b.t);
 const topFive = board.slice(0, 5);
 document.getElementById('pb-label').textContent = `Fastest runs · ${LABEL} first`;
@@ -856,8 +920,7 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   finishes.forEach((f, i) => {
     // Gold only for a true record: a tracked best that also beats his real
     // season best (the pre-tracking baseline).
-    const isPB = D.pb_history.some(p => p.attempt_number === f.attempt_number)
-      && (D.baseline_best_ms == null || f.final_time_ms < D.baseline_best_ms);
+    const isPB = isRecordRun(f);
     out += `<circle data-i="${i}" cx="${X(xOf(f))}" cy="${Y(f.final_time_ms)}" r="5"
       fill="${isPB ? 'var(--gold)' : 'var(--series)'}" stroke="var(--card)" stroke-width="2"/>`;
     out += `<circle data-i="${i}" cx="${X(xOf(f))}" cy="${Y(f.final_time_ms)}" r="13" fill="transparent" style="cursor:pointer"/>`;
@@ -886,8 +949,7 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   const goldByAct = Object.fromEntries(D.golds.map(g => [g.act_index, g.gold_ms]));
   // "record" means beating his real season best (the pre-tracking baseline
   // included), not merely the best run the tracker has seen so far.
-  const isPB = r => D.pb_history.some(p => p.attempt_number === r.attempt_number)
-    && (D.baseline_best_ms == null || r.final_time_ms < D.baseline_best_ms);
+  const isPB = r => r.final_time_ms != null && isRecordRun(r);
   // Days are the streamer's (dayKey above), so a broadcast is one chip for
   // every reader, wherever they are.
   const byDay = new Map();

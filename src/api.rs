@@ -51,6 +51,9 @@ pub struct Options {
     /// The configured time to beat, standing in until the layout's own
     /// season-best row has been read.
     pub baseline_best_ms: Option<i64>,
+    /// Where the season in force began, when `game.seasons` configures one:
+    /// a season best from before it is not this season's time to beat.
+    pub season_start_ms: Option<i64>,
     /// Configured reference times (label, ms), in config order.
     pub references: Vec<(String, i64)>,
 }
@@ -61,6 +64,7 @@ impl Options {
             public_vod_links: cfg.game.public_vod_links,
             record_label: cfg.game.record_label.clone(),
             baseline_best_ms: cfg.game.baseline_best_ms(),
+            season_start_ms: cfg.game.season_start_ms(util::unix_ms()),
             references: cfg
                 .game
                 .references
@@ -465,7 +469,14 @@ async fn setting_ms(pool: &SqlitePool, key: &str) -> Result<Option<i64>> {
 /// precedence `report --json` and the site apply.
 async fn records(pool: &SqlitePool, opts: &Options) -> Result<Vec<Record>> {
     let mut out = Vec::new();
-    match setting_ms(pool, "ls_season_best_ms").await? {
+    // In a configured season only a reading made since it began counts, and
+    // the configured baseline (from before tracking) does not: the season is
+    // tracked whole, and its best is in the day files.
+    let read_at = setting_ms(pool, db::SEASON_BEST_AT_KEY).await?;
+    let stored = setting_ms(pool, "ls_season_best_ms")
+        .await?
+        .filter(|_| db::season_reading_stands(read_at, opts.season_start_ms));
+    match stored {
         Some(ms) => out.push(Record {
             label: opts.record_label.clone(),
             ms,
@@ -473,7 +484,10 @@ async fn records(pool: &SqlitePool, opts: &Options) -> Result<Vec<Record>> {
             source: Source::Layout,
         }),
         None => {
-            if let Some(ms) = opts.baseline_best_ms {
+            if let Some(ms) = opts
+                .baseline_best_ms
+                .filter(|_| opts.season_start_ms.is_none())
+            {
                 out.push(Record {
                     label: opts.record_label.clone(),
                     ms,
@@ -810,6 +824,7 @@ mod tests {
             public_vod_links: false,
             record_label: "season best".into(),
             baseline_best_ms: Some(800_000),
+            season_start_ms: None,
             references: vec![("WR".into(), 600_000), ("Lifetime PB".into(), 650_000)],
         }
     }

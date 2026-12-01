@@ -74,6 +74,20 @@ pub struct Shared {
     /// announcement must beat this too. Replaced at runtime when the layout
     /// itself advertises the streamer's season best.
     pub baseline_best_ms: RwLock<Option<i64>>,
+    /// The configured game and where its season in force began
+    /// (`game.seasons`): that game's record counts from there.
+    pub season: Option<(String, i64)>,
+}
+
+impl Shared {
+    /// Since when the record of `game` counts: the start of the season for
+    /// the configured game, all time for any other.
+    pub fn record_since(&self, game: &str) -> i64 {
+        match &self.season {
+            Some((g, start)) if g == game => *start,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2410,6 +2424,8 @@ async fn file_completions(
     }
 }
 
+use crate::db::SEASON_BEST_AT_KEY;
+
 /// Persist a confirmed reference time and, for the season best, adopt it as
 /// the record to beat.
 async fn record_reference(
@@ -2425,6 +2441,10 @@ async fn record_reference(
     if let Err(e) = db::set_setting(pool, kind.setting_key(), &ms.to_string()).await {
         warn!("failed to store {}: {e:#}", kind.describe());
         return;
+    }
+    if kind == RefKind::SeasonBest {
+        // When it was read, so a later season can tell it is not its own.
+        let _ = db::set_setting(pool, SEASON_BEST_AT_KEY, &util::unix_ms().to_string()).await;
     }
     refs.mark(kind, ms);
     health.event(
@@ -2593,6 +2613,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         cfg.stream.channel
     );
 
+    let season_start = cfg.game.season_start_ms(util::unix_ms());
     let shared = Arc::new(Shared {
         game: RwLock::new((game, category)),
         status: RwLock::new(Status {
@@ -2602,7 +2623,13 @@ pub async fn run(cfg: Config) -> Result<()> {
         acts: cfg.game.act_list(),
         current_splits: RwLock::new(Vec::new()),
         record_label: cfg.game.record_label.clone(),
-        baseline_best_ms: RwLock::new(cfg.game.baseline_best_ms()),
+        // A configured season is tracked from its first day: nothing from
+        // before it stands in as the time to beat.
+        baseline_best_ms: RwLock::new(match season_start {
+            Some(_) => None,
+            None => cfg.game.baseline_best_ms(),
+        }),
+        season: season_start.map(|s| (cfg.game.name.clone(), s)),
     });
 
     let mut ocr_engine = OcrEngine::from_config(&cfg.ocr)?;
@@ -2921,13 +2948,26 @@ pub async fn run(cfg: Config) -> Result<()> {
             // already-stored value never fires again, so without this the
             // layout's season best would silently revert to the config value
             // on every restart.
+            // Not one read before the season in force began: he resets
+            // his splits with the season, and that row was the last one's.
             if kind == RefKind::SeasonBest {
-                info!(
-                    "{} to beat is {} (read from the layout previously)",
-                    cfg.game.record_label,
-                    format_ms(v)
-                );
-                *shared.baseline_best_ms.write().await = Some(v);
+                let read_at = db::get_setting(&pool, SEASON_BEST_AT_KEY)
+                    .await?
+                    .and_then(|s| s.parse::<i64>().ok());
+                if db::season_reading_stands(read_at, season_start) {
+                    info!(
+                        "{} to beat is {} (read from the layout previously)",
+                        cfg.game.record_label,
+                        format_ms(v)
+                    );
+                    *shared.baseline_best_ms.write().await = Some(v);
+                } else {
+                    info!(
+                        "{} {} was read from the layout before this season began; the time to beat is the best finish since",
+                        cfg.game.record_label,
+                        format_ms(v)
+                    );
+                }
             }
         }
     }
@@ -6017,9 +6057,14 @@ async fn handle_event(
                     cumulative_ms: final_ms,
                 });
             }
-            let tracked_best = db::personal_best(pool, &run.game, &run.category)
-                .await?
-                .and_then(|r| r.final_time_ms);
+            let tracked_best = db::personal_best_since(
+                pool,
+                &run.game,
+                &run.category,
+                shared.record_since(&run.game),
+            )
+            .await?
+            .and_then(|r| r.final_time_ms);
             // The record to beat includes any pre-tracking baseline, so we
             // never announce a "record" the runner has already beaten.
             //
@@ -6197,9 +6242,14 @@ async fn handle_event(
                 run.attempt_number =
                     db::next_attempt_number(pool, &run.game, &run.category).await?;
                 if reason == crate::state::ResetReason::TooShort && last_ms >= f.min_final_ms {
-                    let prior = db::personal_best(pool, &run.game, &run.category)
-                        .await?
-                        .and_then(|r| r.final_time_ms);
+                    let prior = db::personal_best_since(
+                        pool,
+                        &run.game,
+                        &run.category,
+                        shared.record_since(&run.game),
+                    )
+                    .await?
+                    .and_then(|r| r.final_time_ms);
                     info!(
                         "{}",
                         foreign_finish_line(&run.game, &f.category, last_ms, prior)
@@ -7125,6 +7175,7 @@ mod tests {
             current_splits: RwLock::new(Vec::new()),
             record_label: "season best".into(),
             baseline_best_ms: RwLock::new(Some(695_100)),
+            season: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         let foreign = ForeignRun {
@@ -7277,6 +7328,7 @@ mod tests {
             current_splits: RwLock::new(Vec::new()),
             record_label: "season best".into(),
             baseline_best_ms: RwLock::new(None),
+            season: None,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
         let target = |game: &str| ForeignRun {
@@ -7481,6 +7533,7 @@ mod tests {
             // Ninja Gaiden's, and the thing a foreign finish must not be
             // measured against.
             baseline_best_ms: RwLock::new(Some(695_100)),
+            season: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         let foreign = ForeignRun {
