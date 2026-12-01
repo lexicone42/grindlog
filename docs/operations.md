@@ -201,7 +201,9 @@ left.
 
 `scripts/self-audit.sh <vod> --import` lands the pass with
 `import-big20.sh --replace-live --deploy`, only when the replay minted
-nothing; live rows the replay lacks are kept, and a live row under a minted
+nothing (exit 3 when it did, and exit 4, with the import's last lines in
+the log, when the import refuses or fails; neither marks the VOD done, so
+the next run takes it again); live rows the replay lacks are kept, and a live row under a minted
 name is never deleted by it — those are listed with their ids for a hand
 `DELETE`. The cron line is report-only on purpose: read the block, then
 import. `SELF_AUDIT_PASS=<dir>` compares an existing pass instead of

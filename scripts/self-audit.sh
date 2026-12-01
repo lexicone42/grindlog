@@ -51,7 +51,8 @@
 # on air is refused.
 #
 # `--import` lands the pass with import-big20.sh --replace-live --deploy —
-# only when the replay minted nothing. Live rows the replay lacks are kept by
+# only when the replay minted nothing (exit 3 when it did, 4 when the import
+# fails; neither marks the VOD done). Live rows the replay lacks are kept by
 # that import (a replay that misses a game must not take live's rows with
 # it), and a live row under a minted name is never deleted here: those are
 # listed with their ids for a hand DELETE. SELF_AUDIT_PASS=<dir> compares an
@@ -212,8 +213,12 @@ if $import; then
   if [ "$minted" != 0 ]; then
     say "self-audit $id: the replay minted $minted name(s); not importing"; exit 3
   fi
-  mapfile -t lines < <(BIG20_OUT="$pass" scripts/import-big20.sh "$id" --replace-live --deploy 2>&1 | tail -3)
+  # The import's own last lines go in the log; a refused or failed import
+  # stops here, before the VOD is marked done, so the next run tries again.
+  st=0; imp=$(BIG20_OUT="$pass" scripts/import-big20.sh "$id" --replace-live --deploy 2>&1) || st=$?
+  mapfile -t lines < <(printf '%s\n' "$imp" | tail -3)
   say "${lines[@]}"
+  if [ "$st" != 0 ]; then say "self-audit $id: import-big20.sh failed (exit $st); not marked done"; exit 4; fi
 fi
 [ -z "${SELF_AUDIT_PASS:-}" ] && echo "$id" >> "$out/done.txt"
 exit 0
