@@ -244,6 +244,13 @@ crop_h = 90
                                 #   crop is drawn round a whole marathon board to
                                 #   read its names (scripts/replay-arcathlon.sh);
                                 #   the measurement places the time columns only
+# board_probe_min_rows = 3      # rows the board probe wants before a pane read
+                                #   as a board tracked by its rows may take the
+                                #   lock. Three, because every layout reads the
+                                #   same title and only the rows say whose board
+                                #   it is; 1 for a configuration with one layout
+                                #   whose board gains its rows one game at a time
+                                #   (scripts/replay-arcathlon.sh)
 
 [game]
 name = "Super Mario Bros."     # overridden by !setgame (persisted in the DB)
