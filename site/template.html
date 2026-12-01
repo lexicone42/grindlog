@@ -1198,7 +1198,8 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
           <td>${dtime(r.started_at_ms)}</td><td>${pill}</td>
           <td class="num tnum">${finished ? fmt(r.final_time_ms) : '† ' + fmt(r.last_timer_ms)}</td>
           <td class="num tnum">${nsplits || '—'}</td></tr>`;
-      }).join('');
+      // Newest first: the run he just made is the one being looked for.
+      }).reverse().join('');
   }
 
   svg.addEventListener('pointerover', e => {
