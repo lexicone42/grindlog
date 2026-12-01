@@ -14,7 +14,8 @@
 #   scripts/rollout.sh [--allow-dirty] [--smoke-vod <id>|<window.mp4>]
 #
 # --smoke-vod takes a VOD id or a local recording (anything replay-window.sh
-# takes). It defaults to the pinned window vods/windows/a26-2857064807-2000.mp4
+# takes) whose footage covers seconds 2400-3240 of its VOD: the smoke starts
+# at 2400 and the replay plays twelve minutes past its two. It defaults to the pinned window vods/windows/a26-2857064807-2000.mp4
 # (ignored by git; it never expires), and only when that file is missing to
 # the newest VOD session holding runs of the tracked game in ninja-gaiden.db;
 # with neither the smoke is skipped. Without a running bot the script stops
