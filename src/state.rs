@@ -24,6 +24,10 @@
 //!                                    missed a reset; the old run is closed
 //!                                    and a new one Started on the new
 //!                                    timeline
+//!                                    (not when the new timeline would
+//!                                    have begun before the last good
+//!                                    reading: that is a lost leading
+//!                                    digit, see IMPOSSIBLE_RESTART_MAX_MS)
 //! RUNNING -> RUNNING   Resynced: the same self-consistent evidence, but on
 //!                      mid-run values (at or above desync_restart_max_ms
 //!                      and not under half the run's last good time): the
@@ -213,6 +217,15 @@ struct Run {
     /// readings go back through the normal desync logic — a quick restart
     /// still gets its run, two frames later.
     truncated_streak: u32,
+    /// The value the run was first seen at, and when. A run picked up at ten
+    /// minutes or more may be standing on a prepended digit (see
+    /// [`prefixed_read`]): when that digit drops, the TRUE readings are the
+    /// ones that look like a lost leading digit, and must be believed. For
+    /// as long as a prepended digit is believed at all ([`PREFIXED_MAX_MS`]):
+    /// a run that has held its ten minutes for longer than that is standing
+    /// on a timer, not on a phantom "1".
+    joined_ms: i64,
+    joined_at: i64,
     /// The last good reading before the timer showed the pre-start offset
     /// while this run was still young. A run that dies in its first seconds
     /// and is restarted shows "-5.00" (read as 5.00) and then the countdown,
@@ -227,6 +240,19 @@ struct Run {
 /// equals the expected value modulo ten seconds or modulo one minute.
 fn truncated_read(expected: i64, v: i64) -> bool {
     expected > v && ((v - expected % 60_000).abs() <= 300 || (v - expected % 10_000).abs() <= 300)
+}
+
+/// Is `v` the expected reading with what stands ahead of its minutes digit
+/// outside the crop? "13:30" read as "3:30", "1:12:57" as "12:57" or
+/// "2:57": short of the clock by a whole multiple of ten minutes, to within
+/// `slack`. Another timer coming into the crop (the game's own, on a pane
+/// that also shows the event's total) is short by whatever it is short by:
+/// on an August marathon window a crop on a 1:12:57 total came to show a
+/// 7:05 one, 1:05:52 behind.
+fn lost_leading_digit(expected: i64, v: i64, slack: i64) -> bool {
+    let short = expected - v;
+    let k = (short + 300_000) / 600_000;
+    k >= 1 && (short - k * 600_000).abs() <= slack
 }
 
 /// A reading that is the expected value with a digit PREPENDED: "0:38"
@@ -266,6 +292,17 @@ fn prefixed_read(expected: i64, v: i64) -> bool {
 /// that point a value the clock really did jump to should win.
 const PREFIXED_MAX_MS: i64 = 180_000;
 
+/// How long a chain of small readings that could not have been reached since
+/// the last good one is refused as a restart (see the desync branch). On
+/// 2026-11-30 a re-probe put the crop 57 px right of the timer for nine
+/// seconds, the "1" of "10:16" fell outside it, and "0:16.64, 0:17.14, ..."
+/// closed a run seven seconds after its last good reading at 10:11 and
+/// opened one already sixteen seconds old: a 12:14.8 finish recorded as a
+/// reset at 10:16 and a phantom 2:14. Bounded like the prefixed burst: a
+/// frame clock that is itself wrong (a live stream that skipped ahead) must
+/// not hold a real new run off for ever.
+const IMPOSSIBLE_RESTART_MAX_MS: i64 = 180_000;
+
 impl Run {
     fn seed(t: i64, v: i64, cfg: &TrackerConfig) -> Self {
         let mut smoother = Smoother::new(cfg.smoothing_window);
@@ -284,6 +321,8 @@ impl Run {
             // right for a run joined mid-way, whose start we never saw.
             last_low_at: t - v,
             truncated_streak: 0,
+            joined_ms: v,
+            joined_at: t,
             before_offset_ms: None,
         }
     }
@@ -551,6 +590,33 @@ impl Tracker {
             // was (a timer never runs backwards by more than a rewind can
             // explain — half the run is a restart during an unreadable gap).
             if sv < cfg.desync_restart_max_ms || sv * 2 < run.last_good_ms {
+                // But a timer that restarted since the last good reading
+                // cannot yet show more than the time that has passed since
+                // (his countdown only makes it show less). The start offset
+                // and the advance slack are allowed on top: live frames
+                // are stamped as they arrive, a segment at a time. A chain
+                // that claims more than that is the running timer with a
+                // leading digit lost, and the run goes on. Not yet for a run
+                // first seen at ten minutes or more (the bot started, the
+                // stream came back or the clock was resynced mid-run): for
+                // the three minutes a prepended digit is believed, it may
+                // itself stand on a digit too many, and these readings be
+                // the truth. And of such a run more is asked afterwards:
+                // it is as a rule an event's total, on a pane with other
+                // timers a crop can come to show, so the chain has to be
+                // the clock's own value short by whole tens of minutes
+                // (`lost_leading_digit`), not merely too far along.
+                let since = st - run.last_good_at;
+                let on_a_timer = run.joined_ms < 600_000
+                    || (st - run.joined_at >= PREFIXED_MAX_MS
+                        && lost_leading_digit(run.last_good_ms + since, sv, cfg.advance_slack_ms));
+                if on_a_timer
+                    && since < IMPOSSIBLE_RESTART_MAX_MS
+                    && sv > since + cfg.prestart_offset_ms + cfg.advance_slack_ms
+                {
+                    run.suspects.clear();
+                    return Phase::Running(run);
+                }
                 // Small values: the runner really did reset and restart.
                 events.push(Event::Reset {
                     last_ms: run.last_good_ms,
@@ -1330,5 +1396,210 @@ mod tests {
         let smoothed = s.tr.smoothed_now(now).unwrap();
         assert!((smoothed - 10_000).abs() <= 100, "smoothed={smoothed}");
         assert_eq!(s.tr.smoothed_now(now + 5000).unwrap(), smoothed + 5000);
+    }
+
+    /// Feeds `(t, obs)` at 2 fps like the live capture and collects events.
+    fn feed_2fps(tr: &mut Tracker, t: &mut i64, obs: Obs, events: &mut Vec<Event>) {
+        *t += 500;
+        events.extend(tr.observe(*t, obs));
+    }
+
+    #[test]
+    fn a_lost_leading_digit_after_a_short_gap_is_not_a_restart() {
+        // 2026-11-30, attempt 97154, at 2 fps. The lock is let go at
+        // 10:11.6; the probe is blind for 4.5 s and then settles 57 px to
+        // the right of the timer, where the "1" of "10:16" is outside the
+        // crop: twenty frames of 0:16.6, 0:17.1, ... before the re-anchor
+        // puts it back. Two are set aside as truncated; the next three
+        // agree with each other and used to close the run at 10:11 and
+        // open one already 18 s old, seven seconds after the last good
+        // reading. A timer cannot get to 0:18 in seven seconds.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        // The timer reads the clock: value == t.
+        while t < 611_500 {
+            let v = t + 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        for _ in 0..9 {
+            feed_2fps(&mut tr, &mut t, Obs::Illegible, &mut ev);
+        }
+        for _ in 0..20 {
+            let v = t + 500 - 600_000;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        assert_eq!(tr.phase_name(), "RUNNING");
+        while t < 734_500 {
+            let v = t + 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        for _ in 0..6 {
+            feed_2fps(&mut tr, &mut t, Obs::Time(734_800), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [Event::Started { .. }, Event::Finished { final_ms: 734_800 }]
+            ),
+            "one run, finished at 12:14.8: {ev:?}"
+        );
+    }
+
+    #[test]
+    fn an_impossible_restart_is_refused_for_three_minutes_and_no_longer() {
+        // The same chain, but it never ends: whatever the frame clock says
+        // about how long ago the last good reading was, a timer that keeps
+        // advancing from small values for three minutes is a run, and it
+        // gets its start — late, with the timer value that dates it right.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        while t < 611_500 {
+            let v = t + 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        ev.clear();
+        let mut frames = 0;
+        while ev.is_empty() && frames < 1000 {
+            let v = t + 500 - 600_000;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+            frames += 1;
+        }
+        assert!(
+            (350..=370).contains(&frames),
+            "held for about three minutes of frames, not {frames}"
+        );
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [
+                    Event::Reset {
+                        last_ms: 611_500,
+                        reason: ResetReason::Desync
+                    },
+                    Event::Started { .. }
+                ]
+            ),
+            "{ev:?}"
+        );
+        // And a restart there was time for is believed at once, as before:
+        // 20 s unreadable, then a timer at 0:08.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        while t < 611_500 {
+            let v = t + 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        ev.clear();
+        for _ in 0..40 {
+            feed_2fps(&mut tr, &mut t, Obs::Illegible, &mut ev);
+        }
+        for k in 0..3 {
+            feed_2fps(&mut tr, &mut t, Obs::Time(8_000 + 500 * k), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [Event::Reset { .. }, Event::Started { timer_ms: 9_000 }]
+            ),
+            "{ev:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_joined_past_ten_minutes_is_held_to_the_same_once_it_has_stood() {
+        // The bot is restarted (or the stream comes back, or the clock is
+        // resynced) while the timer shows 10:05. For three minutes that
+        // run may be standing on a prepended digit and a chain without it
+        // is believed (`a_run_that_started_prefixed_restarts_when_the_digit_
+        // drops`); after them it is a timer like any other, and the "1"
+        // of "13:30" falling outside the crop is not a run 3:30 old begun
+        // half a second ago.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        // The timer is 605 s ahead of the bot's clock.
+        let ahead = 605_000;
+        while t < 200_000 {
+            let v = t + 500 + ahead;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        assert!(
+            matches!(ev.as_slice(), [Event::Started { .. }]),
+            "joined mid-run: {ev:?}"
+        );
+        for _ in 0..20 {
+            let v = t + 500 + ahead - 600_000;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        while t < 300_000 {
+            let v = t + 500 + ahead;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        for _ in 0..6 {
+            feed_2fps(&mut tr, &mut t, Obs::Time(300_000 + ahead), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [Event::Started { .. }, Event::Finished { final_ms: 905_000 }]
+            ),
+            "one run, finished at 15:05: {ev:?}"
+        );
+
+        // Another timer in the crop is not a lost digit. The August
+        // marathon window a07: the event's total at 1:12:57, joined an
+        // hour in and long stood, and then the crop shows a timer at
+        // 7:05. That is a new timeline at once, as it always was.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        let total = 4_177_250;
+        while t < 200_000 {
+            let v = t + 500 + total;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        ev.clear();
+        for _ in 0..5 {
+            let v = t + 500 + 224_150;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [
+                    Event::Reset {
+                        reason: ResetReason::Desync,
+                        ..
+                    },
+                    Event::Started { .. }
+                ]
+            ),
+            "{ev:?}"
+        );
+
+        // The same loss inside the three minutes is still taken for the
+        // digit dropping off a phantom: the old behaviour, kept.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (0, Vec::new());
+        while t < 100_000 {
+            let v = t + 500 + ahead;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        ev.clear();
+        for _ in 0..20 {
+            let v = t + 500 + ahead - 600_000;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.as_slice(),
+                [
+                    Event::Reset {
+                        reason: ResetReason::Desync,
+                        ..
+                    },
+                    Event::Started { .. }
+                ]
+            ),
+            "{ev:?}"
+        );
     }
 }

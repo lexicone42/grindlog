@@ -29,7 +29,15 @@
 # frame-identically to a streamed replay of 2857064807 from 2000 s (5040
 # frames, no differing field); a file cut with `-c copy` starts at the
 # segment boundary before <start>, up to ten seconds early, and a file from
-# another rendition or tool aligns with nothing but itself. Check before
+# another rendition or tool aligns with nothing but itself. A re-encode is
+# aligned but not the same pixels, and where two layouts tie that decides
+# which one locks: ng1130-2945411961-18700.mp4 cut that way locked "default"
+# at frame 531 where the stream locks "big20-mid", and never reached the
+# lock it was pinned to reproduce. That window is a `-c copy` cut instead,
+# which is exact when <start> is a segment boundary (Twitch cuts VODs every
+# 10 s from second 0; 18700 is one): its first 600 frames at 2 fps hash
+# the same as the stream's, and it replays as the stream does (2576
+# frames, no differing field). Check before
 # reading a file-vs-stream diff frame by frame: a shift shows in obs-diff's
 # summary as nearly every frame differing. The summary lines compare either
 # way.

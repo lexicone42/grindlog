@@ -20,7 +20,10 @@
 //!   board against every layout.
 //! - **Timer**: a layout won by its timer. The timer's reads judge it: dark
 //!   for `dark_frames` frames, under 40% parsed over a 60-frame window, or
-//!   ten clipped reads in a row, and the lock is let go. The board probe
+//!   ten clipped reads in a row, and the lock is let go (a clipped read
+//!   that agrees with the run's clock does not count once the position has
+//!   read sixty frames clear of the edge, until the crop moves or the clock
+//!   is seeded anew: see `timer_clipped`). The board probe
 //!   still runs, at a third of its cadence — the default crop lies over the
 //!   race board's time cells and locks on them as a timer first.
 //! - **Board**: a layout won by its pane reading as a board tracked by its
@@ -119,6 +122,12 @@ pub struct LockState {
     quality_frames: u32,
     quality_parsed: u32,
     clipped: u32,
+    /// Legible reads clear of the crop edge in a row since the lock was
+    /// granted, and whether that has ever reached a quality window: a
+    /// position that has read the timer whole for that long is the timer's,
+    /// and `timer_clipped` then asks more of a clipped read than its edge.
+    clean: u32,
+    proven: bool,
     board_hit: Option<(usize, u32)>,
     board_probe_frames: u32,
     /// Pane passes running on which the pane named nothing.
@@ -144,6 +153,8 @@ impl LockState {
             quality_frames: 0,
             quality_parsed: 0,
             clipped: 0,
+            clean: 0,
+            proven: false,
             board_hit: None,
             board_probe_frames: 0,
             unnamed: 0,
@@ -264,18 +275,64 @@ impl LockState {
         self.quality_frames = 0;
         self.quality_parsed = 0;
         self.clipped = 0;
+        self.clean = 0;
+        self.proven = false;
         self.dark = 0;
         self.unnamed = 0;
     }
 
-    /// A locked timer read came back clipped against the crop edge, or not:
-    /// a run of clipped reads is a wrong position even when it parses.
-    pub fn timer_clipped(&mut self, clipped: bool) {
-        if clipped {
+    /// A locked timer read, judged by its edge: `legible` when it parsed,
+    /// `clipped` when its ink touches the crop edge, `agrees` when the value
+    /// is within a second of the run's smoothed clock and the only edge
+    /// touched is the left one (where what a clip takes is a leading digit,
+    /// which the clock sees; at the right it takes the fraction, which it
+    /// does not). A run of clipped
+    /// reads is a wrong position even when it parses — it parses as the
+    /// timer with a digit cut off.
+    ///
+    /// Not, though, a clipped read that agrees with the clock on a position
+    /// that has already read a whole quality window clear of the edge. That
+    /// read lost nothing, and the lock it would cost is worth more than the
+    /// margin: on 2026-11-30 a timer passing 10:00 grew a glyph into the
+    /// left edge of a crop that had read it for ten minutes, every read
+    /// after it was right to the hundredth, and ten of them let the lock go
+    /// to a probe that settled where the "1" was outside the crop
+    /// altogether (a 12:14.8 finish cut in two at 10:16). The window is
+    /// what keeps the judge on a freshly locked wrong position, whose own
+    /// clipped reads are what seeded the clock they agree with; and the
+    /// clock is only worth agreeing with while it is the one the clean
+    /// reads built, so the frame loop calls [`Self::unproved`] whenever the
+    /// run's clock is seeded anew. Such a read ends a row of clipped ones
+    /// like a clean read does: "ten in a row" stays ten in a row.
+    pub fn timer_clipped(&mut self, legible: bool, clipped: bool, agrees: bool) {
+        if legible && clipped && !(self.proven && agrees) {
             self.clipped += 1;
+            self.clean = 0;
+        } else if legible && clipped {
+            self.clipped = 0;
         } else {
             self.clipped = 0;
+            if legible {
+                self.clean += 1;
+                if self.clean >= self.cfg.quality_window {
+                    self.proven = true;
+                }
+            }
         }
+    }
+
+    /// What the position proved, it has to prove again: the crop was moved
+    /// under the lock (a re-anchor on the ink), or the run's clock was
+    /// seeded anew (a start, a finish, a reset, a resync) and is no longer
+    /// the one the clean reads built. The tracker follows any three
+    /// readings that agree with each other, clipped ones included: on an
+    /// August marathon window a proven crop came to cut a different timer
+    /// in half, the tracker took the fragment's "7:08.64, 7:09.17, ..." for
+    /// a new timeline within three frames, and from then on every clipped
+    /// read agreed with the clock perfectly.
+    pub fn unproved(&mut self) {
+        self.clean = 0;
+        self.proven = false;
     }
 
     /// One frame's timer reading against the lock. Only a timer-granted
@@ -467,7 +524,7 @@ mod tests {
         let mut s = st(6);
         s.grant_board(5, 100, 1_000);
         for _ in 0..200 {
-            s.timer_clipped(true);
+            s.timer_clipped(true, true, false);
             assert_eq!(s.timer_read(false, false), None);
         }
         assert!(s.is_board());
@@ -518,10 +575,10 @@ mod tests {
         let mut s = st(6);
         s.grant_timer(1, (0, 0));
         for _ in 0..9 {
-            s.timer_clipped(true);
+            s.timer_clipped(true, true, false);
             assert_eq!(s.timer_read(true, false), None);
         }
-        s.timer_clipped(true);
+        s.timer_clipped(true, true, false);
         assert!(matches!(
             s.timer_read(true, false),
             Some(Unlock::Poor { clipped: 10, .. })
@@ -534,6 +591,109 @@ mod tests {
             assert_eq!(s.timer_read(true, false), None);
         }
         assert!(s.locked());
+    }
+
+    /// One judged frame: the edge verdict, then the read.
+    fn frame(s: &mut LockState, clipped: bool, agrees: bool) -> Option<Unlock> {
+        s.timer_clipped(true, clipped, agrees);
+        s.timer_read(true, false)
+    }
+
+    #[test]
+    fn clipped_reads_that_agree_with_the_clock_do_not_cost_a_proven_lock() {
+        // 2026-11-30: ten minutes of whole reads, then the timer passes
+        // 10:00 and its first glyph sits on the crop's left edge. Every
+        // read still parses and is the clock's value.
+        let mut s = st(6);
+        s.grant_timer(1, (-10, 36));
+        for _ in 0..120 {
+            assert_eq!(frame(&mut s, false, true), None);
+        }
+        for _ in 0..300 {
+            assert_eq!(frame(&mut s, true, true), None);
+        }
+        assert!(s.locked());
+        // A live frame clock jitters, and one read in three hundred is over
+        // a second from the smoothed clock: such reads count, but a row of
+        // them is ended by the next that agrees, however many there are.
+        for _ in 0..40 {
+            for _ in 0..9 {
+                assert_eq!(frame(&mut s, true, false), None);
+            }
+            assert_eq!(frame(&mut s, true, true), None);
+        }
+        assert!(s.locked());
+        // The same reads once they stop agreeing (the run ended, or the
+        // digit really is cut off) count as they always did.
+        for _ in 0..9 {
+            assert_eq!(frame(&mut s, true, false), None);
+        }
+        assert!(matches!(
+            frame(&mut s, true, false),
+            Some(Unlock::Poor { clipped: 10, .. })
+        ));
+        assert!(!s.locked());
+    }
+
+    #[test]
+    fn a_fresh_lock_is_still_let_go_clipped_however_well_it_agrees() {
+        // A wrong position seeds the clock with its own clipped reads, and
+        // they agree with it perfectly: agreement means nothing until the
+        // position has read a quality window clear of the edge.
+        let mut s = st(6);
+        s.grant_timer(1, (0, 0));
+        for _ in 0..9 {
+            assert_eq!(frame(&mut s, true, true), None);
+        }
+        assert!(matches!(
+            frame(&mut s, true, true),
+            Some(Unlock::Poor { clipped: 10, .. })
+        ));
+
+        // Fifty-nine clean reads are not a window; nor are sixty with a
+        // clipped one among them, and illegible frames neither count nor
+        // break the row.
+        let mut s = st(6);
+        s.grant_timer(1, (0, 0));
+        for _ in 0..59 {
+            assert_eq!(frame(&mut s, false, true), None);
+        }
+        assert_eq!(frame(&mut s, true, true), None);
+        for _ in 0..30 {
+            assert_eq!(frame(&mut s, false, true), None);
+        }
+        s.timer_clipped(false, false, false);
+        for _ in 0..29 {
+            assert_eq!(frame(&mut s, false, true), None);
+        }
+        let mut got = None;
+        for _ in 0..10 {
+            got = frame(&mut s, true, true);
+        }
+        assert!(
+            matches!(got, Some(Unlock::Poor { clipped: 10, .. })),
+            "59 + 59 clean reads with a clipped one between: {got:?}"
+        );
+
+        // A proven position that is moved, or whose run's clock is seeded
+        // anew, has to prove itself again, and so has the next lock.
+        let mut s = st(6);
+        s.grant_timer(1, (0, 0));
+        for _ in 0..60 {
+            assert_eq!(frame(&mut s, false, true), None);
+        }
+        s.unproved();
+        let mut got = None;
+        for _ in 0..10 {
+            got = frame(&mut s, true, true);
+        }
+        assert!(matches!(got, Some(Unlock::Poor { .. })), "{got:?}");
+        s.grant_timer(2, (0, 0));
+        let mut got = None;
+        for _ in 0..10 {
+            got = frame(&mut s, true, true);
+        }
+        assert!(matches!(got, Some(Unlock::Poor { .. })), "{got:?}");
     }
 
     #[test]
