@@ -165,8 +165,9 @@ cron's file), one block per VOD:
 
 - `REPLAY-ONLY` — a run the live bot missed;
 - `LIVE-ONLY` — a live row the replay has no counterpart for (the same game
-  and category, starting within thirty seconds of each other, or the same
-  finish), flagged `UNNAMED` when the name is not known (below) — what a
+  and category, and the same attempt number when both rows carry the
+  timer's counter, else starting within thirty seconds of each other; or
+  the same finish to the millisecond), flagged `UNNAMED` when the name is not known (below) — what a
   minted spelling looks like (`MONSIer rary [Any%]`);
 - `MINTED` — a replay row under a name nothing knows: the replay's own
   mistake, and the reason an import is refused;
@@ -188,8 +189,15 @@ third row: "Quest II" (for Gargoyle's Quest II) had three rows by
 2026-11-16 and the audit of that day called it known. A flagged name that
 turns out to be a real game goes in `self-audit-names.txt`.
 
-The matching uses absolute start times, so a day logged under a wrong clock
-(2026-11-18..11-25, when the box's clock ran 412 s slow) reads as LIVE-ONLY and REPLAY-ONLY pairs.
+Rows that carry the timer's attempt number (nearly every row of the tracked
+game) are paired on it, one to one: by start time alone two in three of the
+tracked game's rows had another within thirty seconds, so a missed reset
+beside a captured one went unseen. Rows without one are paired on absolute
+start times, so on a day logged under a wrong clock (2026-11-18..11-25, when
+the box's clock ran 412 s slow) the other games read as LIVE-ONLY and
+REPLAY-ONLY pairs; on 2026-11-25 (2940519441) the tracked game's 65
+numbered rows all pair and its one unnumbered replay row is the only one
+left.
 
 `scripts/self-audit.sh <vod> --import` lands the pass with
 `import-big20.sh --replace-live --deploy`, only when the replay minted
@@ -245,8 +253,8 @@ slow:
   `logs/health.log` and nothing sent it anywhere (`NG_ALERT_URL` unset);
 - the runs and sessions of 2026-11-19, 11-20, 11-23, 11-24 and 11-25 up to
   run 11101 (ended 15:52:29) are stamped about 412 s early, which is also
-  why the self-audit of those days pairs badly (it matches start times
-  within 30 s).
+  why the self-audit of those days pairs the other games badly (rows
+  without an attempt number are matched on start times within 30 s).
 
 The healthcheck now also raises `deploy-failing` after two failed deploys in
 a row. Neither alert helps unless `NG_ALERT_URL` or `NG_ALERT_MAIL` is set in

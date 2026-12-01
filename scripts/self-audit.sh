@@ -20,7 +20,8 @@
 # too when stdout is a terminal or a pipe, so cron's redirect to a file does
 # not log every line a second time):
 #   LIVE-ONLY   a live row the replay has no counterpart for (same game and
-#               category, starting within thirty seconds or the same finish):
+#               category, and the same attempt number when both rows carry
+#               one, else starting within thirty seconds; or the same finish):
 #               a run the replay missed, or a live row under a name the
 #               replay did not give — the latter flagged UNNAMED when the
 #               name is not known (below), which is what a minted spelling
@@ -157,10 +158,19 @@ imported=$(q "$live" "SELECT COALESCE(group_concat(id),'') FROM sessions WHERE s
 if [ -n "$imported" ]; then
   rows="(ss.id IN ($imported) OR ($rows))"; against="live and the import (session $imported)"
 fi
-# Two rows are counterparts when they are of the same game and category and
-# start within thirty seconds or end on the same finish.
+# Two rows are counterparts when they are of the same game and category and,
+# when both carry the timer's attempt number, have the same one, else start
+# within thirty seconds; or they end on the same finish (to the millisecond:
+# that outranks a counter misread on one side, Tiny Toon Adventures on
+# 2026-11-16 finished 1828.54 s as attempt 4 live and 9 in the replay). Start times
+# alone were too loose for the tracked game: two in three of its rows have
+# another within thirty seconds, so a missed reset beside a captured one
+# passed as matched.
 match() { # <game> <category> <ls_attempt or empty> <final ms> <start ms>
-  local t="(ABS(started_at_ms - $5) < 30000 OR (outcome='finished' AND final_time_ms=$4 AND ABS(started_at_ms-$5) < 3600000))"
+  local near="ABS(started_at_ms - $5) < 30000"
+  local fin="(outcome='finished' AND final_time_ms=$4 AND ABS(started_at_ms-$5) < 3600000)"
+  local t="($near OR $fin)"
+  if [ -n "$3" ]; then t="(ls_attempt = $3 OR (ls_attempt IS NULL AND $near) OR $fin)"; fi
   printf "game='%s' AND category='%s' AND %s" "$(sqlq "$1")" "$(sqlq "$2")" "$t"
 }
 
