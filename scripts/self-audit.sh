@@ -29,10 +29,13 @@
 #   REPLAY-ONLY a replay row live has no counterpart for: a run live missed.
 #   MINTED      a replay row under a name nothing knows: the replay's own
 #               mistake, and the reason an import is refused.
-#   self-audit <id>: LIVE-ONLY n (UNNAMED m)  REPLAY-ONLY n  MINTED n
-#               the block's last line; when the three counts add up to
-#               SELF_AUDIT_ALERT (default 50) or more it also goes out
-#               through scripts/notify.sh with the block.
+#   self-audit <id>: LIVE-ONLY n (UNNAMED m)  REPLAY-ONLY n  MINTED n  against
+#               ...  names to vouch for or fix (k): a, b
+#               the block's last line, the flagged names each listed once;
+#               when the live-only and replay-only rows plus the distinct
+#               flagged names (an UNNAMED row counts through its name, not
+#               as a row) reach SELF_AUDIT_ALERT (default 50) it also goes
+#               out through scripts/notify.sh with the block.
 #
 # A name is known when a shipped roster lists it, it is the tracked game or
 # a [[games]] entry of live.toml, it is vouched for by hand in
@@ -196,18 +199,25 @@ lonly=$(grep -c '^LIVE-ONLY ' "$rep" || true)
 unnamed=$(grep -c '^LIVE-ONLY .* UNNAMED$' "$rep" || true)
 ronly=$(grep -c '^REPLAY-ONLY ' "$rep" || true)
 minted=$(grep -c '^MINTED ' "$rep" || true)
-summary="self-audit $id: LIVE-ONLY $lonly (UNNAMED $unnamed)  REPLAY-ONLY $ronly  MINTED $minted  against $against"
+# The names this audit flagged, distinct: a game on no roster yet is MINTED
+# on every row of every day until someone vouches for it, so the summary
+# names them once, and the alert counts each as one discrepancy rather than
+# one per row (thirty rows of one new game are one thing to look at).
+{ sed -nE 's/^MINTED +(.*) \[[^]]*\] [^ ]+ [0-9:]+$/\1/p' "$rep"
+  sed -nE 's/^LIVE-ONLY +id [0-9]+ (.*) \[[^]]*\] [^ ]+ -?[0-9]+s [0-9:]+ UNNAMED$/\1/p' "$rep"
+} | sort -u > "$work/names"
+nnames=$(wc -l < "$work/names")
+names=$(awk 'NR>1{printf ", "} {printf "%s", $0}' "$work/names")
+score=$((lonly - unnamed + ronly + nnames))
+summary="self-audit $id: LIVE-ONLY $lonly (UNNAMED $unnamed)  REPLAY-ONLY $ronly  MINTED $minted  against $against${names:+  names to vouch for or fix ($nnames): $names}"
 echo "$summary" >> "$rep"
 mapfile -t lines < "$rep"
 say "${lines[@]}"
 # Remember what this audit flagged, so the name cannot vouch for itself later.
-{ cat "$flagged"
-  sed -nE 's/^MINTED +(.*) \[[^]]*\] [^ ]+ [0-9:]+$/\1/p' "$rep"
-  sed -nE 's/^LIVE-ONLY +id [0-9]+ (.*) \[[^]]*\] [^ ]+ -?[0-9]+s [0-9:]+ UNNAMED$/\1/p' "$rep"
-} | sort -u > "$work/flagged" && cat "$work/flagged" > "$flagged"
-if [ $((lonly + ronly + minted)) -ge "$alert_at" ]; then
+sort -u "$flagged" "$work/names" > "$work/flagged" && cat "$work/flagged" > "$flagged"
+if [ "$score" -ge "$alert_at" ]; then
   { echo "$summary"; echo; head -40 "$rep"; [ "$(wc -l < "$rep")" -le 40 ] || echo "... (the whole block is in $log)"; } \
-    | scripts/notify.sh "grindlog self-audit: $((lonly + ronly + minted)) discrepancies on VOD $id"
+    | scripts/notify.sh "grindlog self-audit: $score discrepancies on VOD $id"
 fi
 if $import; then
   if [ "$minted" != 0 ]; then

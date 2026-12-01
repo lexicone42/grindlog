@@ -172,11 +172,16 @@ cron's file), one block per VOD:
 - `MINTED` — a replay row under a name nothing knows: the replay's own
   mistake, and the reason an import is refused;
 - and last a one-line count, `self-audit <vod>: LIVE-ONLY n (UNNAMED m)
-  REPLAY-ONLY n  MINTED n  against live [and the import]`. When the three add up
-  to `SELF_AUDIT_ALERT` (default 50) or more, the line and the head of the
-  block go out through `scripts/notify.sh`. Over the 39 blocks of
-  2026-10-22..11-29 the total had a median of about 25 and passed 50 on 11
-  days.
+  REPLAY-ONLY n  MINTED n  against live [and the import]`, followed by
+  `names to vouch for or fix (k): …` when any name was flagged, each once.
+  When the LIVE-ONLY and REPLAY-ONLY rows plus the distinct flagged names
+  reach `SELF_AUDIT_ALERT` (default 50), the line and the head of the block
+  go out through `scripts/notify.sh`. A name counts once, not once per
+  row: a real game on no roster is MINTED on every row of every day until
+  it is vouched for, and counted per row one new game would alert every
+  night. (Over the 39 blocks of 2026-10-22..11-29, under the earlier
+  per-row count and import-only comparison, the total had a median of
+  about 25 and passed 50 on 11 days; the threshold has not been re-tuned.)
 
 A name is known when a shipped roster lists it, it is the tracked game or a
 `[[games]]` entry of `live.toml`, it is vouched for in
