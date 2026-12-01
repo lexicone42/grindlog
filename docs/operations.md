@@ -33,6 +33,7 @@ have bitten before.
 | `scripts/daily-summary.sh [YYYY-MM-DD]` | one plain-text block for a day (default today): attempts, finishes and the best time with its LiveSplit run number, the rows filed under every other game and category (most first; on a day without a Ninja Gaiden attempt that line or the board line is the headline, not "attempts: 0"), resets by act, coverage against his own counter span, sessions with capture health, glyph reader totals, a race board's run-through (games recorded against the roster, SHORT when the tracker refused any, ECHO when a row repeats the previous run's time; on a board day with no Ninja Gaiden attempt it is the headline and the notification's subject), VOD imports that landed and the day's healthcheck alerts; cron runs it at 23:58 |
 | `scripts/notify.sh <subject>` (body on stdin) | delivery for the monitoring scripts (`healthcheck.sh`, `daily-summary.sh`, and `self-audit.sh` over its threshold): `NG_ALERT_URL` posts ntfy-style (a URL containing `discord` gets a JSON `content` body), else `NG_ALERT_MAIL` goes through `mail`, else the message is appended to `logs/health.log`. Set the variables at the top of your own crontab, not in the tracked example |
 | `scripts/crontab.example` / `install-cron.sh [--show]` | the reference deployment's schedule: a `@reboot` line that restarts the supervisor in tmux, the two site deploys, the backup, the ten-minute healthcheck and the daily summary. The installer replaces the grindlog lines in the user's crontab with the example's and leaves everything else alone |
+| `scripts/archive-vods.sh [--dry-run] [--max N] [<vod_id>...]` | download the channel's VODs not yet under `vods/archive/` (480p, oldest first, index.tsv appended), skipping archived, empty and on-air VODs, stopping above a free-space floor, one run at a time; see *VOD retention and archiving* |
 | `scripts/make-test-video.sh` | synthetic timer video for end-to-end tests |
 | `infra/site-stack.yml` | CloudFormation for the site (S3 + CloudFront + certificate + Route53 alias); pass your own `HostedZoneId` |
 
@@ -197,3 +198,56 @@ replaying. On 2026-10-20 the block read seven `REPLAY-ONLY` (six Monster
 Party and one Mega Man 6 that live had filed under "MONSIer rary" and "Mega
 hian") against seven `LIVE-ONLY … UNNAMED`, and nothing else: that is the
 shape of a day worth importing.
+
+## VOD retention and archiving
+
+Twitch keeps a past broadcast for about 60 days: on 2026-11-30 the listing
+began at 10-01 and 09-29 was gone. After that a day can never be replayed
+again, by a reader fix, by the self-audit, or to settle what it held, and
+the race of 2026-10-10 came within days of expiring with only the live
+bot's capture of it. The archive under `vods/archive/` (ignored by git) is
+the copy that stays: `<date>-<id>.mp4` in the rendition the bot streams
+(480p, `[stream] quality = "480p30"`, about 0.6 GB an hour, so 4.5–5 GB a
+broadcast day), with one line per file in `vods/archive/index.tsv` (`date
+id size title`). Pinned replay windows under `vods/windows/` link into it.
+
+`scripts/archive-vods.sh` fills it: every VOD the channel lists that is not
+archived yet, oldest first since those expire first, with `yt-dlp -f 480p`
+at nice 10. It skips what is already there, 0.0 h listings, the broadcast
+still on air (`list-vods.sh --live`) and a VOD another process is
+downloading (a fresh `.part` file); it stops before a download would leave
+less than `ARCHIVE_FLOOR_GB` (default 100) free; `flock` keeps two runs from
+overlapping; an interrupted download resumes. `--dry-run` lists what it
+would fetch and the space it needs and downloads nothing; `--max N` caps a
+run. The cron line in `crontab.example` is commented out: enabling it
+commits about 5 GB of disk per broadcast day for good, which is the owner's
+call. Until it is on, run it by hand at least monthly, and at once when a
+day matters (a race, an event, a day a fix will want to be proven on).
+
+## The clock
+
+The box's clock has to be right, and `chronyd` is what keeps it so. Deploys
+sign their AWS requests with it, and AWS refuses a signature more than five
+minutes off; the rows' absolute times come from it too (durations and final
+times do not). From 2026-11-18 14:51, when the daemon stopped (most likely a
+chrony reinstall: its log directory is dated 14:53), to 2026-11-25 15:59:22, when chronyd came back and logged
+"System clock was stepped by 411.810504 seconds", the clock ran about 412 s
+slow:
+
+- every deploy from 2026-11-18 23:50 to 11-25 15:50, 907 of them (the
+  ten-minute cron retries while a run is waiting to ship), failed with
+  `SignatureDoesNotMatch ... Signature expired` (906 lines in
+  `logs/deploy.log`) and the site stayed frozen for the week, while the
+  healthcheck's `clock` signal raised the right alert every hour into
+  `logs/health.log` and nothing sent it anywhere (`NG_ALERT_URL` unset);
+- the runs and sessions of 2026-11-19, 11-20, 11-23, 11-24 and 11-25 up to
+  run 11101 (ended 15:52:29) are stamped about 412 s early, which is also
+  why the self-audit of those days pairs badly (it matches start times
+  within 30 s).
+
+The healthcheck now also raises `deploy-failing` after two failed deploys in
+a row. Neither alert helps unless `NG_ALERT_URL` or `NG_ALERT_MAIL` is set in
+the crontab, and the reboot of 2026-11-27 came up with the clock hours off
+again (+30010 s, then +2401 s and +6600 s) before chronyd took it in hand,
+which points at the hardware clock as well. After a reboot or a system
+update, check `chronyc tracking`, and that chronyd is enabled at boot.
