@@ -114,6 +114,26 @@ two-second tolerance, and until the order was asked the first day's Batman
 was "not played", its recorded run `extra=1`, and a nightly import of that
 pass would have been refused for it.
 
+Two more things the key holds to, both found when the two November days
+were replayed again and their passes, right in every row, audited as wrong.
+*Which passes are the board's*: where the names on a pass fit an event's
+roster (ten such passes or more), the key is read off those passes alone.
+The practice pane after a marathon has a column of times too, and on
+2927773950 its nine-row passes outnumbered the marathon's ten-row ones; the
+key was read off a board of nine rows ending at 16:10, 16:44, 18:04, and
+nine recorded games were ones "the board does not account for". *What a
+row came to rest on*: the last settled reading, unless the row went back to
+another value after first showing that one — a finished row keeps its time,
+so two values that alternate are a time and a misreading of it, and the one
+read more often since is the time. Hebereke's 2:36:09 came back "2:38:09"
+on a fifth of the passes all afternoon, and whether the broadcast's last
+pass was one of them decided `extra=0` or `extra=1`. Over the captures that
+rule took three standing `BAD` lines away, each a recorded time the board
+does show on most passes (2815906003 Hebereke 2:29:59 against a "2:20:59"
+read 34 times of 250, 2838900611 Castlevania II, 2930665710 Jurassic Park),
+and one "played, not recorded" that was a comparison (2827131990); no `REC`
+line moved, since the tracker is not what changed.
+
 Two honest limits. Its key is OCR like everything it checks, and it
 disagrees with the keys read off the video by hand in one known place
 (2827296024's Astyanax, where the hand-read key is right) — so read the row

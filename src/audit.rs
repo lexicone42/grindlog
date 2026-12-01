@@ -81,6 +81,10 @@ const NEAR_MS: i64 = 2000;
 /// the code under test.
 const MARATHON_COLUMN_MS: i64 = 20 * 60_000;
 
+/// Passes whose names identify an event before the key is read off those
+/// passes alone (`read_board`): ten minutes of the board at the least.
+const NAMED_PASSES: usize = 10;
+
 /// How much of two boards' games must agree before they are taken to be two
 /// runnings of the same event, in tenths. Only used where neither board fits
 /// a roster; a numbered event says which it is itself.
@@ -629,6 +633,34 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
                 .is_some_and(|m| m > MARATHON_COLUMN_MS)
         })
         .collect();
+    // And, where the names on a pass say which event's board it is, only the
+    // passes that do. A practice pane after the marathon has a column too:
+    // on 2927773950 an hour of nine-row passes, their totals past twenty
+    // minutes, outnumbered the marathon's ten-row passes once the board was
+    // taken up on its first row (the thirty quick passes after a take-up
+    // then fall on a board of one row), and the key was read off a board of
+    // nine rows that ended at 16:10, 16:44, 18:04 — nine recorded games "the
+    // board does not account for". Its rows are stages, not games, and fit
+    // no roster. A randomized draw fits none either, and is read as before.
+    let named: Vec<&Pass> = mine
+        .iter()
+        .copied()
+        .filter(|p| {
+            let legible: Vec<String> = p
+                .board
+                .rows
+                .iter()
+                .filter_map(|r| r.name.as_deref().and_then(clean_name))
+                .collect();
+            let legible: Vec<&str> = legible.iter().map(String::as_str).collect();
+            rosters.identify(&legible).is_some()
+        })
+        .collect();
+    let mine = if named.len() >= NAMED_PASSES {
+        named
+    } else {
+        mine
+    };
     let mut widths: HashMap<usize, usize> = HashMap::new();
     for p in mine.iter().filter(|p| p.board.rows.len() >= 6) {
         *widths.entry(p.board.rows.len()).or_insert(0) += 1;
@@ -709,7 +741,12 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
     let rows = (0..width)
         .map(|i| {
             let first = settled[i].iter().find(|&&v| v >= floor_first).copied();
-            let last = settled[i].iter().rev().find(|&&v| v >= floor_last).copied();
+            let over: Vec<i64> = settled[i]
+                .iter()
+                .copied()
+                .filter(|v| *v >= floor_last)
+                .collect();
+            let last = came_to_rest(&over);
             floor_first = first.unwrap_or(floor_first);
             floor_last = last.unwrap_or(floor_last);
             KeyRow {
@@ -724,6 +761,29 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
         })
         .collect();
     (event.map(|i| rosters.event_name(i).to_string()), rows)
+}
+
+/// What a row came to rest on, from its settled readings in order. The last
+/// of them, unless the row went back to another value after first showing
+/// it: a finished row keeps its time, so two values that alternate are one
+/// time and a misreading of it, and the one read more often since is the
+/// time. Hebereke's 2:36:09 on 2926878392 came back "2:38:09" on 22 passes
+/// of 116, all afternoon; whether the last pass of the broadcast was one of
+/// them is a coin with a fifth of its weight on the wrong side, and on one
+/// replay it was — a recorded game "the board does not account for".
+fn came_to_rest(settled: &[i64]) -> Option<i64> {
+    let last = *settled.last()?;
+    let since = settled.iter().position(|v| *v == last)?;
+    let mut counts: HashMap<i64, usize> = HashMap::new();
+    for v in &settled[since..] {
+        *counts.entry(*v).or_insert(0) += 1;
+    }
+    // Counted from the last value's first reading, which is its own: a tie
+    // is the other value's.
+    counts
+        .into_iter()
+        .max_by_key(|(v, n)| (*n, *v != last, *v))
+        .map(|(v, _)| v)
 }
 
 /// A row that never changed was played unless another running of the same
@@ -1039,6 +1099,21 @@ mod tests {
         // Nothing to canonicalise against, so a row is known by its reading.
         assert_eq!(rows[5].game, None);
         assert_eq!(rows[5].read.as_deref(), Some("Zelda"));
+    }
+
+    /// The value a row came to rest on: the last, for a row that changed
+    /// and stayed changed, however late; the one read more often, for a row
+    /// whose last reading is a misreading it has come back from before.
+    #[test]
+    fn a_misreading_on_the_last_pass_is_not_what_the_row_came_to() {
+        let (t, m, c) = (9_369_000, 9_489_000, 9_000_000);
+        assert_eq!(came_to_rest(&[]), None);
+        assert_eq!(came_to_rest(&[t, t, t]), Some(t));
+        // A comparison all day and the result on the last two passes.
+        assert_eq!(came_to_rest(&[c, c, c, c, c, t, t]), Some(t));
+        // The result, and a misreading of it that comes and goes.
+        assert_eq!(came_to_rest(&[c, c, t, t, m, t, t, m, t, m]), Some(t));
+        assert_eq!(came_to_rest(&[c, c, t, m, t, t, m, t, t]), Some(t));
     }
 
     fn key(vod: &str, first: i64, last: i64) -> Broadcast {
