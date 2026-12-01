@@ -92,7 +92,7 @@ while read -r id date hours title; do
   if [ "$hours" = "0.0" ]; then echo "skip   $date $id: 0.0 h, an empty listing"; continue; fi
   if [ "$id" = "$on_air" ]; then echo "skip   $date $id: still on air"; continue; fi
   if [ "$date" = "?" ]; then echo "skip   $id: no date in the listing (list-vods fell back to yt-dlp)"; continue; fi
-  part=$(find "$dir" -maxdepth 1 -name "*-$id.mp4*.part" -mmin -10 2>/dev/null | head -1)
+  part=$(find "$dir" -maxdepth 1 -name "*-$id.mp4*.part" -mmin -10 2>/dev/null | head -1 || true)
   if [ -n "$part" ]; then echo "skip   $date $id: being downloaded elsewhere ($part)"; continue; fi
   need=$(est_gb "$hours")
   if $dry; then
