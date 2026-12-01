@@ -9,8 +9,8 @@ pipeline, kinds of record, glossary, reading order), [detection](docs/detection.
 becomes runs, and why each step is shaped that way),
 [operations](docs/operations.md) (running the deployed bot),
 [marathons](docs/marathons.md) (the ten-game days and their own tooling),
-[big20](docs/big20.md) (the race he is preparing for, and the practice days
-that go with it), [install](docs/install.md) (ffmpeg and tesseract,
+[big20](docs/big20.md) (the race he ran on 2026-10-10, Big 20 #23, and the
+practice days before it), [install](docs/install.md) (ffmpeg and tesseract,
 including without root), [minimal](docs/minimal.md) (developing in a
 sandboxed `min` session from `minimal.toml`, and what stays on the host).
 
@@ -207,12 +207,18 @@ client (aws-lc, through rustls) compiles from source once per target dir.
   every individual run: naming the channel and timestamping every attempt
   he has ever made are different disclosures, and they are deliberately not
   wired to the same switch.
-- The board reader (`src/board.rs`) runs on the pane passes but only speaks
-  with `game.follow_title = "log"`: `layout snapshot:` lines and `layout`
+- The board reader (`src/board.rs`) runs on every pane pass, and it is no
+  longer a shadow: under `game.follow_title = "track"` or `"any"` (live runs
+  `"any"`) the title it reads decides which game a run the identity gate
+  convicted is filed under (`identity.rs`, `TitleVote`, and a runs-mode
+  `[[games]]` entry pinning a spelling: `board::runs_alias_for`), and a
+  `mode = "board"` entry is tracked from its rows (`marathon.rs`). What is
+  still shadow is its report, and only under `"log"`
+  (`board::Snapshot::wanted`): `layout snapshot:` lines and `layout`
   session events, one per distinct board, naming the `[[games]]` alias or
-  the title it would file the board under. Shadow mode: it changes nothing
-  that is recorded. Its fixtures (`tests/fixtures/board/`) are real panes
-  with ground truth; a change to the reader must keep them passing.
+  the title it would file the board under, changing nothing recorded; the
+  live bot writes none. Its fixtures (`tests/fixtures/board/`) are real
+  panes with ground truth; a change to the reader must keep them passing.
   `build-site.sh` strips only the `title` events from the page's copy of
   the report; `layout` events stay (a handful per session).
 - A board-tracked event (the Big 20) survives a drop or a restart: the
@@ -225,6 +231,10 @@ client (aws-lc, through rustls) compiles from source once per target dir.
 - `pkill -f`/`pgrep -f` patterns must not appear literally in the same
   command line (`ngtwitchtimer --config live.toml ru[n]`), or they match the
   shell running them.
+- Read `logs/live.log` with `grep -a`. The 2026-11-27 reboot left a run of
+  NUL bytes in it, and GNU grep (the one cron finds) then calls the file
+  binary and silently drops every line after them; `-c` and `-q` still
+  answer, which hides it.
 
 ## The glyph reader
 

@@ -8,38 +8,70 @@
 # first minutes of a scene (the wrong layout locked before the pane could be
 # read, a header read in pieces until the roster or the vote caught up), and
 # every fix was proven by replaying the day. This runs that replay by itself:
-# with no id it takes the newest archived VOD that is not still live and has
-# not been audited; `replay-big20.sh` replays it on target/release with
-# live.toml into $SELF_AUDIT_OUT (default self-audit/), and the practice rows
-# of that pass are compared with the live database's for the VOD's span.
+# with no id it takes the newest archived VOD that is over and has not been
+# audited; `replay-big20.sh` replays it on target/release with live.toml into
+# $SELF_AUDIT_OUT (default self-audit/) at nice 19, and every row of that
+# pass, the tracked game's included, is compared with what the live database
+# holds for the VOD: the live bot's rows in the VOD's span, and the rows of
+# its import when it was imported (a session with source 'vod' and its
+# vod_id; the imports are additive, so the site shows both).
 #
-# The report (one block per VOD, appended to logs/self-audit.log and printed):
+# The report (one block per VOD, appended to logs/self-audit.log, and printed
+# too when stdout is a terminal or a pipe, so cron's redirect to a file does
+# not log every line a second time):
 #   LIVE-ONLY   a live row the replay has no counterpart for (same game and
-#               category, starting within thirty seconds or the same finish):
-#               a run the
-#               replay missed, or a live row under a name the replay did not
-#               give — the latter flagged UNNAMED when no roster, no earlier
-#               day of the database and not the tracked game knows the name,
-#               which is what a minted spelling looks like ("MONSIer rary").
+#               category, and the same attempt number when both rows carry
+#               one, else starting within thirty seconds; or the same finish):
+#               a run the replay missed, or a live row under a name the
+#               replay did not give — the latter flagged UNNAMED when the
+#               name is not known (below), which is what a minted spelling
+#               looks like ("MONSIer rary").
 #   REPLAY-ONLY a replay row live has no counterpart for: a run live missed.
 #   MINTED      a replay row under a name nothing knows: the replay's own
 #               mistake, and the reason an import is refused.
+#   self-audit <id>: LIVE-ONLY n (UNNAMED m)  REPLAY-ONLY n  MINTED n  against
+#               ...  names to vouch for or fix (k): a, b
+#               the block's last line, the flagged names each listed once;
+#               when the live-only and replay-only rows plus the distinct
+#               flagged names (an UNNAMED row counts through its name, not
+#               as a row) reach SELF_AUDIT_ALERT (default 50) it also goes
+#               out through scripts/notify.sh with the block.
+#
+# A name is known when a shipped roster lists it, it is the tracked game or
+# a [[games]] entry of live.toml, it is vouched for by hand in
+# scripts/self-audit-names.txt (tracked) or $SELF_AUDIT_OUT/known-names.txt
+# (this box), or the live database held three rows or more of it before
+# the VOD — unless an earlier audit flagged it (MINTED or UNNAMED, kept in
+# $SELF_AUDIT_OUT/flagged-names.txt, seeded from the log on first use). The
+# live bot mints the same spellings day after day: without that exception
+# "te Mano s Za if Dashl" counted as known from its third row, on the
+# strength of its own earlier rows, and later audits stopped flagging it. A
+# flagged name that is real goes in scripts/self-audit-names.txt.
+#
+# With no id: a VOD still on air (scripts/list-vods.sh --live, and the
+# database's open live session) and a 0.0 h stub are skipped, and when every
+# listed VOD is done the line says so with the count. An explicit id that is
+# on air is refused.
 #
 # `--import` lands the pass with import-big20.sh --replace-live --deploy —
-# only when the replay minted nothing. Live rows the replay lacks are kept by
+# only when the replay minted nothing (exit 3 when it did, 4 when the import
+# fails; neither marks the VOD done). Live rows the replay lacks are kept by
 # that import (a replay that misses a game must not take live's rows with
 # it), and a live row under a minted name is never deleted here: those are
 # listed with their ids for a hand DELETE. SELF_AUDIT_PASS=<dir> compares an
 # existing pass instead of replaying (for a second look at a day).
 #
 # Environment: SELF_AUDIT_OUT (default self-audit/), SELF_AUDIT_PASS, LIVE
-# (default ninja-gaiden.db), the rest as replay-big20.sh and import-big20.sh.
+# (default ninja-gaiden.db), SELF_AUDIT_LOG (default logs/self-audit.log),
+# SELF_AUDIT_ALERT, SELF_AUDIT_NICE (default 19), the rest as replay-big20.sh
+# and import-big20.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${SELF_AUDIT_OUT:-self-audit}
 live=${LIVE:-ninja-gaiden.db}
-log=logs/self-audit.log
-mkdir -p "$out" logs
+log=${SELF_AUDIT_LOG:-logs/self-audit.log}
+alert_at=${SELF_AUDIT_ALERT:-50}
+mkdir -p "$out" "$(dirname "$log")"
 import=false; id=""
 for a in "$@"; do
   case "$a" in
@@ -51,65 +83,152 @@ done
 channel=$(grep -E '^channel = ' live.toml | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
 tracked=$(grep -E '^name = ' live.toml | head -1 | sed 's/.*= *"\(.*\)".*/\1/')
 q() { sqlite3 -separator '|' "$1" "$2"; }
+sqlq() { printf %s "$1" | sed "s/'/''/g"; }
+# Append to the log; echo as well to a terminal or a pipe, not to a file
+# (cron sends stdout to logs/self-audit-cron.log, which then held every
+# block twice, byte for byte).
+if [ -t 1 ] || [ -p /dev/stdout ]; then echo_too=true; else echo_too=false; fi
+say() { printf '%s\n' "$@" >> "$log"; if $echo_too; then printf '%s\n' "$@"; fi; }
+
+# The broadcast on air: Twitch's word, and the live bot's open session.
+on_air=$(scripts/list-vods.sh "$channel" --live 2>/dev/null || true)
+open=$(q "$live" "SELECT COALESCE(MAX(vod_id),'') FROM sessions WHERE ended_at_ms IS NULL AND source='hls'")
+if [ -n "$id" ] && [ -z "${SELF_AUDIT_PASS:-}" ] && { [ "$id" = "$on_air" ] || [ "$id" = "$open" ]; }; then
+  echo "self-audit $id: still on air; audit it once the broadcast is over" >&2; exit 1
+fi
 
 if [ -z "$id" ]; then
-  # The newest VOD that is over (not the broadcast still open in the live
-  # database) and not yet audited.
   touch "$out/done.txt"
-  open=$(q "$live" "SELECT COALESCE(MAX(vod_id),'') FROM sessions WHERE ended_at_ms IS NULL AND source='hls'")
+  listed=0; skipped=""
   while read -r vid date hours title; do
     [ -n "$vid" ] || continue
-    [ "$vid" = "$open" ] && continue
+    listed=$((listed+1))
+    if [ "$vid" = "$on_air" ] || [ "$vid" = "$open" ]; then skipped="$skipped, $vid on air"; continue; fi
     grep -qx "$vid" "$out/done.txt" && continue
+    if [ "$hours" = "0.0" ]; then skipped="$skipped, $vid empty (0.0 h)"; continue; fi
     id=$vid; break
   done < <(scripts/list-vods.sh "$channel" 2>/dev/null)
-  [ -n "$id" ] || { echo "self-audit: nothing to audit" | tee -a "$log"; exit 0; }
+  if [ -z "$id" ]; then
+    if [ "$listed" = 0 ]; then
+      say "self-audit ($(date -Is)): Twitch listed no VODs for $channel (list-vods.sh failed?)"
+    else
+      say "self-audit ($(date -Is)): nothing new to audit: all $listed listed VODs are done${skipped:+ or skipped (${skipped#, })}"
+    fi
+    exit 0
+  fi
 fi
 
 pass=${SELF_AUDIT_PASS:-$out}
 if [ -z "${SELF_AUDIT_PASS:-}" ]; then
-  BIG20_OUT="$out" scripts/replay-big20.sh "$id" > "$out/replay-$id.txt" 2>&1 || {
-    echo "self-audit $id: replay failed; see $out/replay-$id.txt" | tee -a "$log"; exit 1; }
+  # The replay runs for hours and the next broadcast starts at 10:00 on the
+  # same six cores: at nice 19 it takes only what the live bot leaves.
+  BIG20_OUT="$out" BIG20_NICE="${SELF_AUDIT_NICE:-19}" scripts/replay-big20.sh "$id" > "$out/replay-$id.txt" 2>&1 || {
+    say "self-audit $id: replay failed; see $out/replay-$id.txt"; exit 1; }
 fi
 db="$pass/vod-$id.db"
-[ -f "$db" ] || { echo "self-audit $id: no pass at $db" | tee -a "$log"; exit 1; }
+[ -f "$db" ] || { say "self-audit $id: no pass at $db"; exit 1; }
 
-# What the names can be checked against: every game of every shipped roster,
-# every game the live database held before this day with three rows or more,
-# and the tracked game.
 lo=$(q "$db" "SELECT MIN(started_at_ms) FROM sessions")
 hi=$(q "$db" "SELECT MAX(ended_at_ms) FROM sessions")
-known=$(mktemp); trap 'rm -f "$known"' EXIT
-{ grep -hoE '^\s*"[^"]+",?\s*$' assets/*roster*.toml | sed 's/^[[:space:]]*"//; s/",\{0,1\}[[:space:]]*$//'
-  q "$live" "SELECT game FROM runs WHERE started_at_ms < $lo GROUP BY game HAVING COUNT(*) >= 3"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+known=$work/known
+
+# Names an earlier audit flagged; seeded once from the log's own lines.
+flagged=$out/flagged-names.txt
+if [ ! -f "$flagged" ]; then
+  { grep -asE '^MINTED ' "$log" | sed -nE 's/^MINTED +(.*) \[[^]]*\] [^ ]+ [0-9:]+$/\1/p' || true
+    grep -asE '^LIVE-ONLY .* UNNAMED$' "$log" | sed -nE 's/^LIVE-ONLY +id [0-9]+ (.*) \[[^]]*\] [^ ]+ -?[0-9]+s [0-9:]+ UNNAMED$/\1/p' || true
+  } | sort -u > "$flagged"
+fi
+touch "$out/known-names.txt"
+{ grep -v -e '^#' -e '^[[:space:]]*$' scripts/self-audit-names.txt || true
+  awk '/^\[\[games\]\]/{g=1; next} /^\[/{g=0} g && /^name = /{sub(/^name = "/, ""); sub(/".*/, ""); print}' live.toml
+  grep -hoE '^\s*"[^"]+",?\s*$' assets/*roster*.toml | sed 's/^[[:space:]]*"//; s/",\{0,1\}[[:space:]]*$//'
+  q "$live" "SELECT game FROM runs WHERE started_at_ms < $lo GROUP BY game HAVING COUNT(*) >= 3" | grep -vxFf "$flagged" || true
+  grep -v -e '^#' -e '^[[:space:]]*$' "$out/known-names.txt" || true
   echo "$tracked"; } | sort -u > "$known"
 unknown() { grep -qxF -- "$1" "$known" && echo "" || echo " UNNAMED"; }
 
-rep=$(mktemp); trap 'rm -f "$known" "$rep"' EXIT
+# What the replay is held against: the live bot's rows in the VOD's span,
+# plus the rows of an import of this VOD when there is one. The imports are
+# additive: import-big20.sh lands only the rows live lacked (with
+# --replace-live it replaces live's practice rows, but never a row of the
+# tracked game) and import-arcathlon.sh only the marathon, so on an imported
+# day the site shows the union, and the import alone made every row live
+# already had read as missed (37 and 33 REPLAY-ONLY on 2026-10-06 and 10-07,
+# against 4 and 1 with the union).
+rows="ss.source='hls' AND r.started_at_ms < $hi AND r.ended_at_ms > $lo"; against="live"
+imported=$(q "$live" "SELECT COALESCE(group_concat(id),'') FROM sessions WHERE source='vod' AND vod_id='$(sqlq "$id")'")
+if [ -n "$imported" ]; then
+  rows="(ss.id IN ($imported) OR ($rows))"; against="live and the import (session $imported)"
+fi
+# Two rows are counterparts when they are of the same game and category and,
+# when both carry the timer's attempt number, have the same one, else start
+# within thirty seconds; or they end on the same finish (to the millisecond:
+# that outranks a counter misread on one side, Tiny Toon Adventures on
+# 2026-11-16 finished 1828.54 s as attempt 4 live and 9 in the replay). Start times
+# alone were too loose for the tracked game: two in three of its rows have
+# another within thirty seconds, so a missed reset beside a captured one
+# passed as matched.
+match() { # <game> <category> <ls_attempt or empty> <final ms> <start ms>
+  local near="ABS(started_at_ms - $5) < 30000"
+  local fin="(outcome='finished' AND final_time_ms=$4 AND ABS(started_at_ms-$5) < 3600000)"
+  local t="($near OR $fin)"
+  if [ -n "$3" ]; then t="(ls_attempt = $3 OR (ls_attempt IS NULL AND $near) OR $fin)"; fi
+  printf "game='%s' AND category='%s' AND %s" "$(sqlq "$1")" "$(sqlq "$2")" "$t"
+}
+
+rep=$work/rep
 {
-  echo "=== self-audit $id ($(date -Is)): $(q "$db" "SELECT COUNT(*) FROM runs WHERE NOT (game='$tracked')") replay row(s), $(q "$live" "SELECT COUNT(*) FROM runs WHERE started_at_ms < $hi AND ended_at_ms > $lo AND NOT (game='$tracked')") live row(s) in its span"
-  minted=0
+  echo "=== self-audit $id ($(date -Is)): $(q "$db" "SELECT COUNT(*) FROM runs") replay row(s), $(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows") row(s) from $against"
   # Replay rows: counterpart in live, or REPLAY-ONLY; a minted name is MINTED.
-  while IFS='|' read -r rid game cat outcome fin s e; do
+  while IFS='|' read -r rid game cat outcome fin s e att; do
     u=$(unknown "$game")
-    [ -n "$u" ] && minted=$((minted+1)) && echo "MINTED      $game [$cat] $outcome $(date -u -d @$((s/1000)) +%H:%M:%S)"
-    n=$(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE ss.source='hls' AND r.game='$(printf %s "$game" | sed "s/'/''/g")' AND r.category='$cat' AND (ABS(r.started_at_ms - $s) < 30000 OR (r.outcome='finished' AND r.final_time_ms=$fin AND ABS(r.started_at_ms-$s) < 3600000))")
+    [ -n "$u" ] && echo "MINTED      $game [$cat] $outcome $(date -u -d @$((s/1000)) +%H:%M:%S)"
+    n=$(q "$live" "SELECT COUNT(*) FROM (SELECT r.* FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows) WHERE $(match "$game" "$cat" "$att" "$fin" "$s")")
     [ "$n" = 0 ] && [ -z "$u" ] && echo "REPLAY-ONLY $game [$cat] $outcome $((fin/1000))s $(date -u -d @$((s/1000)) +%H:%M:%S)  (live missed it)"
-  done < <(q "$db" "SELECT id, game, category, outcome, COALESCE(final_time_ms,0), started_at_ms, ended_at_ms FROM runs WHERE NOT (game='$tracked') ORDER BY started_at_ms")
+  done < <(q "$db" "SELECT id, game, category, outcome, COALESCE(final_time_ms,0), started_at_ms, ended_at_ms, COALESCE(ls_attempt,'') FROM runs ORDER BY started_at_ms")
   # Live rows: counterpart in the replay, or LIVE-ONLY (UNNAMED when minted).
-  while IFS='|' read -r lid game cat outcome fin s e; do
-    n=$(q "$db" "SELECT COUNT(*) FROM runs WHERE game='$(printf %s "$game" | sed "s/'/''/g")' AND category='$cat' AND (ABS(started_at_ms - $s) < 30000 OR (outcome='finished' AND final_time_ms=$fin AND ABS(started_at_ms-$s) < 3600000))")
+  while IFS='|' read -r lid game cat outcome fin s e att; do
+    n=$(q "$db" "SELECT COUNT(*) FROM runs WHERE $(match "$game" "$cat" "$att" "$fin" "$s")")
     [ "$n" = 0 ] && echo "LIVE-ONLY   id $lid $game [$cat] $outcome $((fin/1000))s $(date -u -d @$((s/1000)) +%H:%M:%S)$(unknown "$game")"
-  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE ss.source='hls' AND r.started_at_ms < $hi AND r.ended_at_ms > $lo AND NOT (r.game='$tracked') ORDER BY r.started_at_ms")
-  echo "minted=$minted"
+  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms, COALESCE(r.ls_attempt,'') FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows ORDER BY r.started_at_ms")
+  true # a loop ends on a failed test when its last row matched; not an error
 } > "$rep"
-grep -v '^minted=' "$rep" | tee -a "$log"
-minted=$(grep '^minted=' "$rep" | cut -d= -f2)
+lonly=$(grep -c '^LIVE-ONLY ' "$rep" || true)
+unnamed=$(grep -c '^LIVE-ONLY .* UNNAMED$' "$rep" || true)
+ronly=$(grep -c '^REPLAY-ONLY ' "$rep" || true)
+minted=$(grep -c '^MINTED ' "$rep" || true)
+# The names this audit flagged, distinct: a game on no roster yet is MINTED
+# on every row of every day until someone vouches for it, so the summary
+# names them once, and the alert counts each as one discrepancy rather than
+# one per row (thirty rows of one new game are one thing to look at).
+{ sed -nE 's/^MINTED +(.*) \[[^]]*\] [^ ]+ [0-9:]+$/\1/p' "$rep"
+  sed -nE 's/^LIVE-ONLY +id [0-9]+ (.*) \[[^]]*\] [^ ]+ -?[0-9]+s [0-9:]+ UNNAMED$/\1/p' "$rep"
+} | sort -u > "$work/names"
+nnames=$(wc -l < "$work/names")
+names=$(awk 'NR>1{printf ", "} {printf "%s", $0}' "$work/names")
+score=$((lonly - unnamed + ronly + nnames))
+summary="self-audit $id: LIVE-ONLY $lonly (UNNAMED $unnamed)  REPLAY-ONLY $ronly  MINTED $minted  against $against${names:+  names to vouch for or fix ($nnames): $names}"
+echo "$summary" >> "$rep"
+mapfile -t lines < "$rep"
+say "${lines[@]}"
+# Remember what this audit flagged, so the name cannot vouch for itself later.
+sort -u "$flagged" "$work/names" > "$work/flagged" && cat "$work/flagged" > "$flagged"
+if [ "$score" -ge "$alert_at" ]; then
+  { echo "$summary"; echo; head -40 "$rep"; [ "$(wc -l < "$rep")" -le 40 ] || echo "... (the whole block is in $log)"; } \
+    | scripts/notify.sh "grindlog self-audit: $score discrepancies on VOD $id"
+fi
 if $import; then
   if [ "$minted" != 0 ]; then
-    echo "self-audit $id: the replay minted $minted name(s); not importing" | tee -a "$log"; exit 3
+    say "self-audit $id: the replay minted $minted name(s); not importing"; exit 3
   fi
-  BIG20_OUT="$pass" scripts/import-big20.sh "$id" --replace-live --deploy 2>&1 | tail -3 | tee -a "$log"
+  # The import's own last lines go in the log; a refused or failed import
+  # stops here, before the VOD is marked done, so the next run tries again.
+  st=0; imp=$(BIG20_OUT="$pass" scripts/import-big20.sh "$id" --replace-live --deploy 2>&1) || st=$?
+  mapfile -t lines < <(printf '%s\n' "$imp" | tail -3)
+  say "${lines[@]}"
+  if [ "$st" != 0 ]; then say "self-audit $id: import-big20.sh failed (exit $st); not marked done"; exit 4; fi
 fi
 [ -z "${SELF_AUDIT_PASS:-}" ] && echo "$id" >> "$out/done.txt"
 exit 0

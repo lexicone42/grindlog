@@ -13,11 +13,12 @@
 # and a copy of them here would drift from it silently.
 #
 # What makes the runs land under the right game is `follow_title = "track"`
-# (docs/detection.md, "Recording the other game"), which live.toml already
-# sets — a board the identity gate convicts AND whose header names a game on
-# a shipped roster has its runs recorded under that game and the roster's
+# or "any" (docs/detection.md, "Recording the other game"); live.toml sets
+# "any", which is track plus a vote for games on no roster. Under track a
+# board the identity gate convicts AND whose header names a game on a
+# shipped roster has its runs recorded under that game and the roster's
 # category. The gate is active whatever `follow_title` says, so a replay
-# WITHOUT it records nothing on these days rather than recording them wrong;
+# with neither records nothing on these days rather than recording them wrong;
 # scripts/backfill-vods.sh is the one to reach for on a Ninja Gaiden day.
 #
 # Per VOD it writes, under $BIG20_OUT (default big20-db/):
@@ -76,7 +77,7 @@ for id in "$@"; do
     echo "!!! $cfg still points at the live database; refusing" >&2; exit 1
   fi
   if ! grep -qE '^follow_title = "(track|any)"' "$cfg"; then
-    echo "!!! $src does not set follow_title = \"track\"; this replay would" >&2
+    echo "!!! $src sets neither follow_title = \"track\" nor \"any\"; this replay would" >&2
     echo "    record nothing on a practice day (the gate suspends instead)" >&2
     exit 1
   fi

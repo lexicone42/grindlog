@@ -3,18 +3,23 @@
 #   1. refuse unless on main with a clean tree (or --allow-dirty),
 #   2. build the release binary (in-process OCR when available) and run the
 #      test suite,
-#   3. smoke-replay two minutes of a recent VOD (from 40 minutes in) and
+#   3. smoke-replay two minutes of tracked-game footage (second 2400 of its
+#      VOD; a pinned local window by default, see below) and
 #      refuse if the timer does not read at least 80% of frames (the gate
 #      asks only whether the binary reads the timer at all),
 #   4. wait until the live bot is idle (no run in progress) or offline,
 #   5. stop it — the run-live.sh supervisor restarts it on the new binary —
 #      and confirm the new process comes up tracking.
 #
-#   scripts/rollout.sh [--allow-dirty] [--smoke-vod <id>]
+#   scripts/rollout.sh [--allow-dirty] [--smoke-vod <id>|<window.mp4>]
 #
-# --smoke-vod defaults to the most recent VOD session in ninja-gaiden.db; with
-# none the smoke is skipped. Without a running bot the script stops after the
-# build and tests (exit 0); a bot not started by run-live.sh is refused
+# --smoke-vod takes a VOD id or a local recording (anything replay-window.sh
+# takes) whose footage covers seconds 2400-3240 of its VOD: the smoke starts
+# at 2400 and the replay plays twelve minutes past its two. It defaults to the pinned window vods/windows/a26-2857064807-2000.mp4
+# (ignored by git; it never expires), and only when that file is missing to
+# the newest VOD session holding runs of the tracked game in ninja-gaiden.db;
+# with neither the smoke is skipped. Without a running bot the script stops
+# after the build and tests (exit 0); a bot not started by run-live.sh is refused
 # (exit 1), since nothing would restart it. Idle or offline is judged from
 # obs-live.jsonl (offline = no new frame for a minute) and waited for up to an
 # hour; the restart is confirmed from logs/live.log.
@@ -39,7 +44,17 @@ echo "== building $(git rev-parse --short HEAD) on $branch"
 echo "== tests"
 cargo test --release 2>&1 | grep -E 'test result|FAILED|panicked' | head -5
 cargo test --release >/dev/null 2>&1 || { echo "tests failed; not rolling out" >&2; exit 1; }
-# Smoke replay: the most recent VOD session in the live database unless given.
+# Smoke replay: a pinned local window unless given. Twitch keeps a VOD for
+# about 60 days and the newest VOD session holding Ninja Gaiden runs aged out
+# in November 2026, after the streamer moved to other games: the default then
+# failed every rollout and #209 went out with --smoke-vod pointed at this
+# window by hand (99% parsed). The window begins at second 2000 of its VOD and
+# is 2520 s long; replay-window.sh maps second 2400 to 400 s into the file, so
+# the two minutes and the 12 minutes it plays past them end at 1240 s, well
+# inside it. The database query below is only the fallback for a checkout
+# without the file.
+pinned=vods/windows/a26-2857064807-2000.mp4
+if [ -z "$smoke_vod" ] && [ -f "$pinned" ]; then smoke_vod=$pinned; fi
 if [ -z "$smoke_vod" ]; then
   # The newest VOD session that actually holds runs OF THE TRACKED GAME.
   #
@@ -62,7 +77,7 @@ if [ -n "$smoke_vod" ]; then
   # Two minutes: a fresh process spends its first frames finding the layout,
   # and one minute is too short for that to wash out. The gate asks only
   # "does this binary read the timer at all", hence 80%.
-  echo "== smoke replay: vod $smoke_vod, two minutes from 40 minutes in"
+  echo "== smoke replay: $smoke_vod, two minutes from second 2400 of its VOD"
   # Failures must be loud: keep the replay's stderr, and never let pipefail
   # end the script before the reason is printed.
   set +e
@@ -79,7 +94,7 @@ if [ -n "$smoke_vod" ]; then
   [ "$pct" -ge 80 ] || { echo "smoke replay read only ${pct}% of frames; not rolling out" >&2; exit 1; }
   rm -rf replays/rollout-smoke replays/rollout-smoke.err
 else
-  echo "== no VOD session in the database to smoke against; skipping"
+  echo "== no pinned window and no VOD session in the database to smoke against; skipping"
 fi
 # The bot process itself, not `... live.toml report --json` from the site cron.
 pid=$(pgrep -f 'ngtwitchtimer --config live.toml ru[n]' | head -1 || true)
@@ -111,4 +126,4 @@ for _ in $(seq 1 40); do
 done
 [ -n "${new:-}" ] && [ "$new" != "$pid" ] || { echo "the bot did not come back; check logs/live.log" >&2; exit 1; }
 sleep 3
-echo "== new pid $new: $(tail -3 logs/live.log | sed 's/\x1b\[[0-9;]*m//g' | grep -oE 'tracking .*|arcus is .*|session #[0-9]+ opened.*' | tail -1)"
+echo "== new pid $new: $(tail -3 logs/live.log | sed 's/\x1b\[[0-9;]*m//g' | grep -aoE 'tracking .*|arcus is .*|session #[0-9]+ opened.*' | tail -1)"

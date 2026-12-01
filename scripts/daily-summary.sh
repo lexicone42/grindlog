@@ -4,7 +4,8 @@
 #
 #   scripts/daily-summary.sh [YYYY-MM-DD]     # default: today, local time
 #
-# Attempts, finishes and the best time with its LiveSplit run number, resets
+# Attempts, finishes and the best time with its LiveSplit run number, the
+# rows filed under every other game and category (by name, most first), resets
 # by act (bucketed like the site's death chart, from [game] acts in
 # live.toml), numbered coverage ("N of his M attempts captured", M being the
 # span of his own counter that day), the sessions and their capture health,
@@ -100,6 +101,24 @@ if [ "$finished" -gt 0 ]; then
   say "finishes: ${fins%, }"
 fi
 
+# --- everything else filed that day. Under follow_title = "any" the bot
+# files every game it can name, and on a marathon or practice day those rows
+# are all there is: the summary said "attempts: 0" on every Arcathlon day of
+# November while the database grew by 358 rows on 11-23 and 71 on 11-24.
+# Grouped by game and category, most rows first; the eight largest by name.
+others=$(q "SELECT game, category, COUNT(*), COALESCE(SUM(outcome='finished'),0) FROM runs
+            WHERE NOT ($of_game) AND started_at_ms >= $s_ms AND started_at_ms < $e_ms
+            GROUP BY game, category ORDER BY COUNT(*) DESC, game, category")
+other_rows=0 other_fin=0 other_groups=0 line=""
+if [ -n "$others" ]; then
+  while IFS='|' read -r og oc on of; do
+    other_rows=$((other_rows + on)); other_fin=$((other_fin + of)); other_groups=$((other_groups + 1))
+    [ "$other_groups" -le 8 ] && line+="$og [$oc] $on ($of finished), "
+  done <<< "$others"
+  [ "$other_groups" -gt 8 ] && line+="and $((other_groups - 8)) more, "
+  say "other games: $other_rows row(s), $other_fin finished, under $other_groups game/category pair(s): ${line%, }"
+fi
+
 # --- a race board's run-through: every game of the roster should be a row
 # under the board's [[games]] name. Fewer is a game the tracker refused
 # (healthcheck 'tracker-unvouched' names it) and a replay of the day
@@ -140,10 +159,11 @@ while IFS='|' read -r bname broster; do
   board_subject+="${board_subject:+; }$short"
 done < <(awk '/^\[\[/{if(m&&n)print n"|"r; n="";r="";m=0} /^name = /{n=$0} /^roster = /{r=$0} /^mode = "board"/{m=1} END{if(m&&n)print n"|"r}' live.toml \
          | sed 's/^name = "\([^"]*\)"|roster = "\([^"]*\)"$/\1|\2/')
-# A board day with no attempt of the tracked game: the board line, which
-# then follows the date line directly, is the headline, and "attempts: 0"
-# (or "no session") would only mislead.
-if [ "$attempts" -eq 0 ] && [ -n "${board_subject:-}" ]; then
+# A day with no attempt of the tracked game but rows of others (a board
+# day, a marathon, practice): the board or other-games line, which then
+# follows the date line directly, is the headline, and "attempts: 0" (or
+# "no session") would only mislead.
+if [ "$attempts" -eq 0 ] && { [ -n "${board_subject:-}" ] || [ "$other_rows" -gt 0 ]; }; then
   unset 'out[headline]'
 fi
 
@@ -242,8 +262,11 @@ text=$(printf '%s\n' "${out[@]}")
 printf '%s\n' "$text"
 if [ -n "${NG_ALERT_URL:-}${NG_ALERT_MAIL:-}" ]; then
   subject="grindlog $day: $attempts attempts, $finished finished${best_ms:+, best $(fmt "$best_ms")}"
+  [ "$other_rows" -gt 0 ] && subject+="; $other_rows other-game row(s)"
   if [ -n "${board_subject:-}" ]; then
     if [ "$attempts" -eq 0 ]; then subject="grindlog $day: $board_subject"; else subject+="; $board_subject"; fi
+  elif [ "$attempts" -eq 0 ] && [ "$other_rows" -gt 0 ]; then
+    subject="grindlog $day: $other_rows row(s) of other games, $other_fin finished"
   fi
   printf '%s\n' "$text" | ./scripts/notify.sh "$subject"
 fi
