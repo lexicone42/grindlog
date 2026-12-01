@@ -106,6 +106,12 @@ threshold = 100
 # clock, so between games — the total frozen, the segment running from zero —
 # the offset probe takes it for the timer and re-anchors onto it.
 drift_px = 0
+# And the pane is read where the [splits] crop above says, names and title
+# included, on every pass. Left on, the first pass measures the time columns
+# and every later one reads only those: no row has a name, the board is never
+# recognised, and the replay records nothing at all (2945411961, 2026-11-30:
+# ten named rows on the first pass, none on the 300 after it).
+measure_pane = false
 
 [detection]
 # His camera and "be right back" scenes run a couple of minutes and the whole

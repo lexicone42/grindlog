@@ -274,14 +274,13 @@ attempts_counter = { crop_x = 545, crop_y = 448, crop_w = 90, crop_h = 50 }
 # His marathon days: the pane's title reads "Randomized Arcathlon",
 # "Arcathlon #6" and, when OCR damages it, "Randomized Areathion" or
 # "Arcathton £4". Both words are listed because the second falls under the
-# confidence gate on the 1080p board and only "Randomized" is read. With
-# follow_title set to "any" this runs-mode entry is not a shadow: a run on a
-# board whose title matches is filed as game "Arcathlon", category "10 games"
-# (board::runs_alias_for), and a title naming it is never taken for a game
-# of its own. Since 2026-11-09 that has filed one "Arcathlon / 10 games" row
-# per cumulative split of the marathon total, not a row per game (352 on
-# 11-23); the per-game rows come from scripts/replay-arcathlon.sh and
-# import-arcathlon.sh (docs/marathons.md).
+# confidence gate on the 1080p board and only "Randomized" is read.
+# Runs mode, and nothing on that board is recorded live: a pane the build's
+# own rosters know for an event board (its header, or its rows) suspends the
+# timer, whose big clock is the marathon's total (src/marathon.rs,
+# `sighting`), and the games are landed the night after by
+# scripts/import-marathons.sh. What this entry still does is name the title:
+# the vote never mints a game out of a header an entry matches.
 [[games]]
 name = "Arcathlon"
 category = "10 games"

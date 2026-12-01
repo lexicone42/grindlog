@@ -527,7 +527,24 @@ pub enum Verdict<'a> {
 /// the safe answer: a marathon in force stays in force, and none is started
 /// unless the title says which. Only a board that reads clearly as one
 /// game's segments ends a marathon.
-pub fn classify<'a>(board: &Board, cfg: &'a Config, current: Option<&Marathon>) -> Verdict<'a> {
+///
+/// `at_ms` is when the board was read, and it matters to one thing. An entry
+/// whose roster is a dated event that has been RUN (the Big 20's file is one
+/// race, `date = "2026-10-10"`) claims a board by its title alone from the
+/// day after: the rows of somebody else's board can no longer speak for it.
+/// A month after the race his Arcathlon #10 board carried four of the
+/// race's twenty games (Mini Putt, Monster Party, Moon Crystal, Uninvited),
+/// two rows naming two of them was all the only board-mode entry asked, and
+/// the race layout took the lock on Arcathlon boards 613 times in November
+/// and filed "New Ghostbusters II" off a row reading "argoyle's Quest II".
+/// A title that names the entry still starts it, so a practice run of the
+/// race's board after the race is tracked as before.
+pub fn classify_at<'a>(
+    board: &Board,
+    cfg: &'a Config,
+    current: Option<&Marathon>,
+    at_ms: i64,
+) -> Verdict<'a> {
     let boards: Vec<&GameAlias> = cfg
         .games
         .iter()
@@ -635,6 +652,9 @@ pub fn classify<'a>(board: &Board, cfg: &'a Config, current: Option<&Marathon>) 
             let claimed = || current.is_some_and(|m| m.claims(board));
             match boards.as_slice() {
                 [only] if names_a_game(only) => somebody_else(),
+                // Its event has been run: the title names it (above) or
+                // nothing does. A tracker in force keeps its own board.
+                [only] if only.rosters.over(at_ms) && !claimed() => Verdict::Silent,
                 [only] if rows_name_its_games(only) || claimed() => Verdict::Board(only),
                 _ => Verdict::Silent,
             }
@@ -650,6 +670,219 @@ pub fn classify<'a>(board: &Board, cfg: &'a Config, current: Option<&Marathon>) 
             Some(a) => Verdict::Board(a),
             None => Verdict::Silent,
         },
+    }
+}
+
+/// [`classify_at`] with no date: no event is over. What the tests of
+/// everything but the date ask.
+#[cfg(test)]
+pub fn classify<'a>(board: &Board, cfg: &'a Config, current: Option<&Marathon>) -> Verdict<'a> {
+    classify_at(board, cfg, current, i64::MIN)
+}
+
+/// What one pane pass says about an event board NOBODY here tracks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sighting {
+    /// One of the shipped events' boards (an Arcathlon), by its header or
+    /// by its rows, that no board-mode entry of this configuration claims.
+    Event,
+    /// A pane that reads as something else.
+    Other,
+    /// Nothing either way.
+    Silent,
+}
+
+/// How many DIFFERENT shipped games a board's rows must name for the rows
+/// alone to make it an event board. A practice pane's rows are one game's
+/// stages, and a stage name can fold onto a game ("Bow of Moon" read as
+/// "Moon" was Moon Crystal to the matcher); three of them folding onto three
+/// different games, each from a reading of five letters or more, is not
+/// something his practice panes do. `sightings_over_board_logs` is how that
+/// was counted: over the 20,849 passes of the 25 broadcasts from 2026-10-01
+/// to 11-06, none of them a marathon, the three rules of [`sighting`]
+/// together made one sighting, and never two running.
+const EVENT_ROWS: usize = 3;
+
+/// Is this pane an event board that this configuration does not track by
+/// its rows?
+///
+/// The big timer on such a board is the event's running total. It starts
+/// once, pauses between games and never resets, and the run state machine
+/// reads that as one run that "finishes" at every pause: with the live
+/// configuration's Arcathlon entry in runs mode and `follow_title = "any"`,
+/// November's marathons went into the database as 605 finished runs of a
+/// game called "Arcathlon" (344 of them on one day, all starting within the
+/// same minute), and another 169 under whichever of the board's rows, or
+/// whichever fragment of its header ("thion 2"), the pass took for the
+/// title. Nothing on such a board is a timer run, whatever names it. The
+/// rows are recorded by the nightly replay, which tracks the board
+/// (`scripts/import-marathons.sh`).
+///
+/// It is known by any of three things, all from the rosters this build
+/// ships and none from the configuration:
+///
+/// - the header carries the event's title (`roster::event_title`) — on the
+///   title line or the line under it, since the live crops put "Arcathlon
+///   #10" on the second as often as the first. The title has to be able to
+///   speak alone: a randomized draw's board shows "???" for every game not
+///   yet played, so for its first two games no rows can;
+/// - [`EVENT_ROWS`] rows name different shipped games (`roster::row_game`);
+/// - the header's two lines are two games (`roster::header_pair`). A layout
+///   whose crops sit low on this pane reads its last two rows as the title
+///   and the line under it and no rows at all: "Rygar" over "TMNT" for the
+///   first fifty minutes of 2026-11-10, "Rockin' Kats" over "Strider",
+///   "Tetris" over "Uninvited". A header is a game and its category, never
+///   two games.
+///
+/// And it reads as something ELSE only where the pane says what else: a
+/// header naming the tracked game, or, over two split rows or more, a header
+/// with a shipped game on one of its lines or a category on one ("Kid
+/// Icarus" over "Any%", "Quest It" over "Any%o"). A practice pane's header
+/// is a game over its category, and an event board's is neither.
+///
+/// Everything else says nothing either way, and that has to include a header
+/// nothing here can place over rows without names, because that is what an
+/// event board reads as under a layout whose crops do not fit it: on
+/// 2026-11-16 the `big20-race` crops read "Arcathlon #6" as "In #6 ee",
+/// "ee) Ve", "in AG ee" over two or three unnamed rows, pass after pass, and
+/// while any header over two rows counted as something else the board was
+/// let go at 55 minutes and the total clock filed eight finishes in the
+/// three and a half hours after. A header with no rows under it that names
+/// no event (Mini Putt's one-row practice pane) and rows with no header
+/// over them (the board for half an hour at a time on 2026-11-13 and 11-19)
+/// say nothing for the same reason.
+/// A board a board-mode entry claims is tracked, and [`classify_at`] is what
+/// speaks for it.
+pub fn sighting(board: &Board, cfg: &Config, at_ms: i64) -> Sighting {
+    if matches!(classify_at(board, cfg, None, at_ms), Verdict::Board(_)) {
+        return Sighting::Silent;
+    }
+    // The rows first: ten games on a board are an event whatever the pass
+    // took for its title, and Arcathlon #1 has a row that reads as the
+    // tracked game's own name.
+    let mut games: Vec<String> = board
+        .rows
+        .iter()
+        .filter_map(|r| r.name.as_deref())
+        .filter_map(crate::roster::row_game)
+        .collect();
+    games.sort_unstable();
+    games.dedup();
+    if games.len() >= EVENT_ROWS {
+        return Sighting::Event;
+    }
+    let tracked = board.title.as_deref().is_some_and(|t| {
+        crate::board::game_matches(t, &cfg.game.name)
+            || crate::board::title_is_fragment_of(t, &cfg.game.name)
+    });
+    if tracked {
+        return Sighting::Other;
+    }
+    let headed = [board.title.as_deref(), board.subtitle.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(crate::roster::event_title);
+    // Two games in the header only where no rows read under it: a title
+    // that wraps ("me Kid" over "Icarus", "uble Dragon Il TheR" over
+    // "evenge") is two lines of one game's name, over that game's rows.
+    let pair = match (board.title.as_deref(), board.subtitle.as_deref()) {
+        (Some(t), Some(s)) if board.rows.is_empty() => crate::roster::header_pair(t, s),
+        _ => false,
+    };
+    if headed || pair {
+        return Sighting::Event;
+    }
+    let lines = || {
+        [board.title.as_deref(), board.subtitle.as_deref()]
+            .into_iter()
+            .flatten()
+    };
+    let practice = lines().any(|l| crate::roster::row_game(l).is_some())
+        || lines().any(crate::board::reads_as_category);
+    if board.title.is_some() && board.rows.len() >= 2 && practice {
+        Sighting::Other
+    } else {
+        Sighting::Silent
+    }
+}
+
+/// Whether an untracked event board is up, across pane passes: taken up on
+/// [`UNTRACKED_TAKE_UP`] sightings running and let go on
+/// [`UNTRACKED_LET_GO`] passes running that read as something else, the way
+/// a tracked marathon is taken up and let go, and for the same reason — one
+/// pass misread must neither suspend the timer nor hand it back. A pass that
+/// says nothing (a camera scene, a blurred pane, a header alone) counts for
+/// neither, however many of them there are.
+///
+/// Nothing else lets it go but the end of the broadcast ([`Self::clear`]).
+/// Two things that look as if they should were measured over the eleven
+/// marathons of November 2026 and do not:
+///
+/// - a time limit on passes that say nothing. It was twenty minutes, and on
+///   2026-11-13 the board went half an hour with neither a title nor a row
+///   name read, was let go at 1:27 and the total filed three finishes after
+///   it. On 11-16 the longest such stretch is over two hours;
+/// - the timer going back to zero. A marathon's total never does, but the
+///   crop is not always on the total: under the live layouts it sits on the
+///   game's own segment timer for whole stretches, and that goes back to
+///   zero at every game. "Ten minutes or more, then under five for half a
+///   minute" happened 48 times inside those marathons, on nine of the
+///   eleven days.
+///
+/// What it costs: after a marathon, practice on a pane whose header reads as
+/// neither a shipped game nor a category on three passes running is not
+/// recorded for the rest of that broadcast. On the eleven days the board was
+/// let go between 3 and 96 minutes after its last sighting, every time
+/// before the first practice run after it finished (on 11-13 one attempt he
+/// reset at five minutes had started 39 s earlier, and is not recorded).
+#[derive(Debug, Default)]
+pub struct Untracked {
+    hits: u32,
+    misses: u32,
+    on: bool,
+}
+
+/// Two, not the three a tracked marathon asks: starting a tracker on a
+/// wrong board files rows, and this files nothing. What a late take-up
+/// costs is a run of the total opened and closed in the passes before it.
+pub const UNTRACKED_TAKE_UP: u32 = 2;
+pub const UNTRACKED_LET_GO: u32 = 3;
+
+impl Untracked {
+    /// One pass. Returns `Some(true)` on the pass the board is taken up,
+    /// `Some(false)` on the pass it is let go, `None` otherwise.
+    pub fn observe(&mut self, s: Sighting) -> Option<bool> {
+        match s {
+            Sighting::Event => {
+                self.misses = 0;
+                self.hits += 1;
+                if !self.on && self.hits >= UNTRACKED_TAKE_UP {
+                    self.on = true;
+                    return Some(true);
+                }
+                return None;
+            }
+            Sighting::Other => {
+                self.hits = 0;
+                self.misses += 1;
+            }
+            Sighting::Silent => {}
+        }
+        if self.on && self.misses >= UNTRACKED_LET_GO {
+            self.on = false;
+            self.misses = 0;
+            return Some(false);
+        }
+        None
+    }
+
+    pub fn in_force(&self) -> bool {
+        self.on
+    }
+
+    /// The broadcast is over: the next one starts from nothing.
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -3301,7 +3534,7 @@ pub fn replay_disrupted(cfg: &Config, passes: &[Pass], disrupt: Option<Disruptio
         // As `app::track_marathon`: the tracker set aside for the drop counts
         // as the one in force for recognising its board back.
         let held = state.as_ref().or_else(|| aside.as_ref().map(|(m, _)| m));
-        match classify(&p.board, cfg, held) {
+        match classify_at(&p.board, cfg, held, p.at_ms) {
             // Not evidence of anything: a marathon in force keeps reading the
             // board, and none is started.
             Verdict::Silent => verdicts[0] += 1,
@@ -7879,5 +8112,516 @@ mod race_fixtures {
         let (mut passes, key) = load("2026-09-29-live");
         passes.drain(147..150);
         check("2026-09-29-live less three passes", &passes, &key, None);
+    }
+}
+
+/// An event board nobody here tracks, and a dated event that has been run:
+/// what kept November's Arcathlons out of the live database as anything.
+#[cfg(test)]
+mod event_boards {
+    use super::*;
+
+    /// `live.toml` as deployed, its roster read from the repository.
+    fn live() -> Config {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cfg = Config::load(&root.join("live.toml")).expect("live.toml");
+        for g in &mut cfg.games {
+            if let Some(r) = &g.roster {
+                let p = root.join(r);
+                g.rosters = std::sync::Arc::new(crate::roster::Rosters::load(&p).expect("roster"));
+            }
+        }
+        cfg
+    }
+
+    fn row(name: &str, cells: &[&str]) -> BoardRow {
+        BoardRow {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            cells: cells.iter().map(|c| c.to_string()).collect(),
+            y: 0,
+        }
+    }
+
+    fn board(title: Option<&str>, subtitle: Option<&str>, rows: Vec<BoardRow>) -> Board {
+        Board {
+            title: title.map(str::to_string),
+            subtitle: subtitle.map(str::to_string),
+            counter: None,
+            rows,
+        }
+    }
+
+    fn day(m: u32, d: u32) -> i64 {
+        chrono::NaiveDate::from_ymd_opt(2026, m, d)
+            .unwrap()
+            .and_hms_opt(18, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+
+    /// Arcathlon #10 two hours in, as the live layouts read it on
+    /// 2026-11-24 (boards-2939516301.jsonl): the names clipped on the left,
+    /// four finished rows, the rest without times.
+    fn arcathlon_ten() -> Vec<BoardRow> {
+        vec![
+            row("slifomia Raisins", &["9:41", "9:41"]),
+            row("ster\u{2019}s Quest", &["34:57", "44:38"]),
+            row("argoyle's Quest II", &["39:23", "1:24:02"]),
+            row("d Icarus", &["41:17", "2:05:20"]),
+            row("ini Putt", &[]),
+            row("onster Party", &[]),
+            row("oon Crystal", &[]),
+            row("C. Pro-Am", &[]),
+            row("tris", &[]),
+            row("linvited", &[]),
+        ]
+    }
+
+    /// The race's only board-mode entry took any marathon-shaped board two
+    /// of whose rows named two of its games, and Arcathlon #10 shares four
+    /// with the race. From the day after the race's date the entry is
+    /// started by a title that names it and by nothing else.
+    #[test]
+    fn a_race_that_has_been_run_claims_a_board_by_its_title_only() {
+        let cfg = live();
+        let untitled = board(None, None, arcathlon_ten());
+        let misread = board(Some("a het"), Some("Arcathion #10"), arcathlon_ten());
+        // Before the race, as it always was: this is the rule that tracked
+        // the race board under a title nothing knew.
+        assert!(matches!(
+            classify_at(&untitled, &cfg, None, day(10, 1)),
+            Verdict::Board(a) if a.name == "Big 20 #23 run"
+        ));
+        // The race was 2026-10-10.
+        for b in [&untitled, &misread] {
+            assert!(
+                !matches!(classify_at(b, &cfg, None, day(11, 24)), Verdict::Board(_)),
+                "an Arcathlon board taken for the race's a month after it"
+            );
+        }
+        // A board whose title names the race is still the race's.
+        let titled = board(Some("Big 20 #23"), Some("Practice Run"), arcathlon_ten());
+        assert!(matches!(
+            classify_at(&titled, &cfg, None, day(11, 24)),
+            Verdict::Board(a) if a.name == "Big 20 #23 run"
+        ));
+        // And an undated event is never over: the Arcathlon's own entry, in
+        // board mode, takes its board by the rows on any day.
+        let mut arca = cfg.clone();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/arcathlon-rosters.toml");
+        arca.games = vec![GameAlias {
+            name: "Arcathlon".into(),
+            category: Some("10 games".into()),
+            r#match: vec!["arcath".into(), "randomized".into()],
+            mode: GameMode::Board,
+            roster: Some(path.display().to_string()),
+            rosters: Arc::new(crate::roster::Rosters::load(&path).expect("rosters")),
+        }];
+        assert!(matches!(
+            classify_at(&untitled, &arca, None, day(11, 24)),
+            Verdict::Board(a) if a.name == "Arcathlon"
+        ));
+        // Tracked there, so it is nobody's untracked board.
+        assert_eq!(sighting(&untitled, &arca, day(11, 24)), Sighting::Silent);
+    }
+
+    /// The board is known by its header on either line, or by three rows
+    /// naming three shipped games; a practice pane, the tracked game's own
+    /// board and a pane that reads as nothing are not it.
+    #[test]
+    fn an_event_board_is_known_by_its_header_or_its_rows() {
+        let cfg = live();
+        let at = day(11, 24);
+        let see = |b: &Board| sighting(b, &cfg, at);
+        // By the rows, whatever the pass took for the title: nothing, a
+        // fragment of the header, the top row's name.
+        assert_eq!(see(&board(None, None, arcathlon_ten())), Sighting::Event);
+        assert_eq!(
+            see(&board(Some("thion 2"), None, arcathlon_ten())),
+            Sighting::Event
+        );
+        assert_eq!(
+            see(&board(Some("Shadowgate"), None, arcathlon_ten())),
+            Sighting::Event
+        );
+        // Arcathlon #1 has a row that reads as the tracked game's own name,
+        // and a pass that takes it for the title is still the event's.
+        let one = vec![
+            row("Batman", &["13:58", "13:58"]),
+            row("Castlevania", &["16:33", "30:32"]),
+            row("Ninja Gaiden", &["12:03", "42:35"]),
+            row("Super Mario Bros 3", &["1:05:13", "2:35:32"]),
+        ];
+        assert_eq!(
+            see(&board(Some("Ninja Gaiden"), None, one)),
+            Sighting::Event
+        );
+        // By the header alone, on the title line or the one under it: a
+        // randomized draw has no named rows for its first two games.
+        assert_eq!(
+            see(&board(Some("Randomized Areathion"), None, vec![])),
+            Sighting::Event
+        );
+        assert_eq!(
+            see(&board(
+                Some("a het"),
+                Some("Arcathion #10"),
+                vec![row("forma Raisins 9 41", &["9:41"])]
+            )),
+            Sighting::Event
+        );
+        // The last two rows read as the header, and no rows at all: what a
+        // layout whose crops sit low on the pane makes of this board.
+        for (t, s) in [
+            ("Rygar", "TMNT"),
+            ("ega Man", "inch Out"),
+            ("Rockin\u{2019} Kats", "Strider"),
+            ("Tetris", "Uninvited"),
+            ("City Ransom", "ckin' Kats"),
+        ] {
+            assert_eq!(
+                see(&board(Some(t), Some(s), vec![])),
+                Sighting::Event,
+                "{t} / {s}"
+            );
+        }
+        // A game over its category is a practice pane's header, and with no
+        // rows under it says nothing: Mini Putt's pane has one.
+        for (t, s) in [
+            ("Mini Putt", "Traditional"),
+            ("Kid Icarus", "Any%"),
+            ("Rygar", "Any% Glitchless"),
+            ("Mega Man 6", "Beat X4 Password Start"),
+        ] {
+            assert_eq!(
+                see(&board(Some(t), Some(s), vec![row("", &["1:02"])])),
+                Sighting::Silent,
+                "{t} / {s}"
+            );
+        }
+        // The clipped header the vote minted games of: "thion 2", "athion".
+        for t in ["thion #2", "athion", "\u{2018}athion", "A rcathlon #2"] {
+            assert_eq!(see(&board(Some(t), None, vec![])), Sighting::Event, "{t}");
+        }
+        // His own board.
+        let acts: Vec<BoardRow> = (1..=6)
+            .map(|i| row(&format!("Act {i}"), &["1:53.5", "2:40.9"]))
+            .collect();
+        assert_eq!(
+            see(&board(Some("Ninja Gaiden (NES)"), Some("Any%"), acts)),
+            Sighting::Other
+        );
+        // A practice pane of one of the event's games: one game's stages.
+        let stages: Vec<BoardRow> = ["1-1", "1-2", "1-3", "Fortress 1", "Fortress 2"]
+            .iter()
+            .map(|n| row(n, &["3:10", "9:50"]))
+            .collect();
+        assert_eq!(
+            see(&board(Some("Kid Icarus"), Some("Any%"), stages)),
+            Sighting::Other
+        );
+        // Crystalis, its rows read as fragments the matcher would forgive.
+        let crystalis = vec![
+            row("Water", &["2:06.0", "30:42.2"]),
+            row("int", &["4:29.6", "35:11.8"]),
+            row("ter", &["3:52.6", "39:04.4"]),
+            row("oon", &["8:41.0", "47:21.9"]),
+            row("Thunder", &["1:37.6", "48:59.5"]),
+        ];
+        assert_eq!(
+            see(&board(
+                Some("Crystalis"),
+                Some("Any% No Wild Warp"),
+                crystalis
+            )),
+            Sighting::Other
+        );
+        // Nothing read: nothing said.
+        assert_eq!(see(&board(None, None, vec![])), Sighting::Silent);
+        assert_eq!(
+            see(&board(None, None, vec![row("", &["13:58", "13:58"])])),
+            Sighting::Silent
+        );
+        // A title wrapped onto two lines over its own rows is one game.
+        let seven: Vec<BoardRow> = (0..7).map(|_| row("", &["3:10", "9:50"])).collect();
+        assert_eq!(
+            see(&board(Some("me Kid"), Some("Icarus"), seven.clone())),
+            Sighting::Other
+        );
+        // Rows without a header over them, their names unread: nothing said.
+        assert_eq!(see(&board(None, None, seven.clone())), Sighting::Silent);
+        // A header nothing can place over rows without names: what the
+        // `big20-race` crops made of "Arcathlon #6" on 2026-11-16. It is
+        // not something else, whatever it is.
+        let three: Vec<BoardRow> = (0..3).map(|_| row("", &["30:27", "30:27"])).collect();
+        for (t, s) in [
+            ("In #6 ee", None),
+            ("ee) Ve", Some("In #6 ae")),
+            ("in AG ee", None),
+            ("vite", None),
+            ("rigs", Some("n #5")),
+        ] {
+            assert_eq!(
+                see(&board(Some(t), s, three.clone())),
+                Sighting::Silent,
+                "{t}"
+            );
+        }
+        // And what the same crops made of his practice after it: the game
+        // on one line or the category on one, the rows unnamed.
+        for (t, s) in [
+            ("Quest It", Some("Any%o")),
+            ("\u{201c}Garg oyle\u{2019}s Quest ll", None),
+            ("we wee", Some("Monster Party")),
+            ("R.C. Pro-Am", Some("One Loop (24 Tracks) ee")),
+        ] {
+            assert_eq!(
+                see(&board(Some(t), s, seven.clone())),
+                Sighting::Other,
+                "{t}"
+            );
+        }
+    }
+
+    /// Taken up on two sightings running and let go on three passes running
+    /// that read as something else; a pass that says nothing counts for
+    /// neither, however long that goes on.
+    #[test]
+    fn an_untracked_board_is_taken_up_and_let_go_on_passes_agreeing() {
+        let mut w = Untracked::default();
+        assert_eq!(w.observe(Sighting::Event), None);
+        assert_eq!(w.observe(Sighting::Other), None);
+        assert_eq!(w.observe(Sighting::Event), None);
+        assert!(!w.in_force());
+        assert_eq!(w.observe(Sighting::Silent), None);
+        assert_eq!(w.observe(Sighting::Event), Some(true));
+        assert!(w.in_force());
+        for s in [
+            Sighting::Other,
+            Sighting::Other,
+            Sighting::Silent,
+            Sighting::Event,
+            Sighting::Other,
+            Sighting::Other,
+        ] {
+            assert_eq!(w.observe(s), None);
+            assert!(w.in_force());
+        }
+        assert_eq!(w.observe(Sighting::Silent), None);
+        assert_eq!(w.observe(Sighting::Other), Some(false));
+        assert!(!w.in_force());
+        // Up again, then nothing but passes that say nothing: two hours of
+        // them at a pass a minute is what 2026-11-16 had, and it holds.
+        w.observe(Sighting::Event);
+        assert_eq!(w.observe(Sighting::Event), Some(true));
+        for _ in 0..500 {
+            assert_eq!(w.observe(Sighting::Silent), None);
+        }
+        assert!(w.in_force());
+        w.clear();
+        assert!(!w.in_force());
+        assert_eq!(w.observe(Sighting::Event), None);
+    }
+
+    /// One line of a board log (`boards-<vod>.jsonl`) as the board the pass
+    /// read, with the pass's place in the video and its wall time.
+    fn logged_board(line: &str) -> Option<(i64, i64, Board)> {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        let text_of = |k: &str| v[k].as_str().map(str::to_string);
+        let rows = v["rows"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .map(|r| BoardRow {
+                        name: r["name"].as_str().map(str::to_string),
+                        cells: r["cells"]
+                            .as_array()
+                            .map(|c| {
+                                c.iter()
+                                    .filter_map(|x| x.as_str().map(str::to_string))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        y: 0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let b = Board {
+            title: text_of("title"),
+            subtitle: text_of("subtitle"),
+            counter: None,
+            rows,
+        };
+        Some((
+            v["t_ms"].as_i64().unwrap_or(0) / 1000,
+            v["at_ms"].as_i64().unwrap_or(0),
+            b,
+        ))
+    }
+
+    /// The stretches of a board log, in seconds of video, over which an
+    /// untracked event board stands (the last open-ended).
+    fn stood_over(log: &str, cfg: &Config) -> Vec<(i64, i64)> {
+        let mut w = Untracked::default();
+        let mut out: Vec<(i64, i64)> = Vec::new();
+        for (t, at_ms, b) in log.lines().filter_map(logged_board) {
+            match w.observe(sighting(&b, cfg, at_ms)) {
+                Some(true) => out.push((t, i64::MAX)),
+                Some(false) => out.last_mut().expect("taken up first").1 = t,
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// Two whole marathon broadcasts, pass by pass as the deployed build's
+    /// pane read them under the live layouts (tests/fixtures/untracked/:
+    /// the nightly self-audit's board logs of 2026-11-13 and 11-16, and
+    /// every finish that build's state machine made of the timer). They are
+    /// the two of November's eleven on which the board was let go in the
+    /// middle: by twenty minutes of passes that said nothing on the 13th,
+    /// by a garbled header over unnamed rows counting as another pane on
+    /// the 16th, and three and eight finishes of the total clock filed in
+    /// the stretches after.
+    ///
+    /// The board is taken up once, in the first seven minutes; every finish
+    /// up to the last one of an hour or more (the marathon's total, which
+    /// nothing he practises afterwards reaches) falls while it stands; and
+    /// it has been let go before the first finish after that, which is his
+    /// practice and has to be recorded.
+    #[test]
+    fn an_untracked_board_stands_for_the_whole_marathon() {
+        let cfg = live();
+        for (day, vod) in [("2026-11-13", "2927773950"), ("2026-11-16", "2930665710")] {
+            let read = |kind: &str, ext: &str| {
+                let p = format!(
+                    "{}/tests/fixtures/untracked/{day}-{kind}-{vod}.{ext}",
+                    env!("CARGO_MANIFEST_DIR")
+                );
+                std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"))
+            };
+            let stood = stood_over(&read("boards", "json"), &cfg);
+            assert_eq!(stood.len(), 1, "{day}: taken up once, {stood:?}");
+            let (up, gone) = stood[0];
+            assert!(up < 420, "{day}: taken up at {up} s");
+            let finishes: Vec<(i64, i64)> = read("finishes", "tsv")
+                .lines()
+                .filter_map(|l| {
+                    let (t, ms) = l.split_once('\t')?;
+                    Some((t.parse().ok()?, ms.parse().ok()?))
+                })
+                .collect();
+            let last_total = finishes
+                .iter()
+                .filter(|(_, ms)| *ms >= 3_600_000)
+                .map(|(t, _)| *t)
+                .max()
+                .expect("a marathon total");
+            let (during, after): (Vec<_>, Vec<_>) =
+                finishes.iter().partition(|(t, _)| *t <= last_total);
+            assert!(during.len() >= 6 && !after.is_empty(), "{day}");
+            for (t, ms) in during {
+                assert!(
+                    (up..gone).contains(&t),
+                    "{day}: the finish at {t} s ({ms} ms) would be filed; the board stood {up}..{gone}"
+                );
+            }
+            for (t, ms) in after {
+                assert!(
+                    t > gone,
+                    "{day}: the practice finish at {t} s ({ms} ms) would be lost; the board stood {up}..{gone}"
+                );
+            }
+        }
+    }
+
+    /// The measurement behind [`EVENT_ROWS`], the header rules and what
+    /// lets an untracked board go, over real board logs
+    /// (`boards-<vod>.jsonl`, the nightly self-audit's or a replay's), under
+    /// `live.toml`:
+    ///
+    ///     NG_BOARD_LOGS=self-audit cargo test --release \
+    ///       sightings_over_board_logs -- --ignored --nocapture
+    ///
+    /// One line a broadcast: its passes, how many were sightings of an event
+    /// board (by the header, by the rows), how many read as something else
+    /// or said nothing, how many times a board was taken up, and from its
+    /// first sighting to its last how many passes it did NOT stand for
+    /// (which should be the one before it was taken up). `NG_SIGHTING_TRACE`
+    /// prints every pass.
+    #[test]
+    #[ignore = "needs NG_BOARD_LOGS=<a directory of boards-<vod>.jsonl>"]
+    fn sightings_over_board_logs() {
+        let Ok(dir) = std::env::var("NG_BOARD_LOGS") else {
+            return;
+        };
+        let cfg = live();
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("NG_BOARD_LOGS")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("boards-") && n.ends_with(".jsonl"))
+            })
+            .collect();
+        files.sort();
+        let trace = std::env::var("NG_SIGHTING_TRACE").is_ok();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let (mut n, mut ev, mut headed, mut other, mut silent, mut ups) = (0, 0, 0, 0, 0, 0);
+            // Per pass: was it a sighting, and did the board stand after it?
+            let mut passes: Vec<(bool, bool)> = Vec::new();
+            let mut w = Untracked::default();
+            for (t, at_ms, b) in text.lines().filter_map(logged_board) {
+                n += 1;
+                let s = sighting(&b, &cfg, at_ms);
+                match s {
+                    Sighting::Event => {
+                        ev += 1;
+                        if [b.title.as_deref(), b.subtitle.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .any(crate::roster::event_title)
+                        {
+                            headed += 1;
+                        }
+                    }
+                    Sighting::Other => other += 1,
+                    Sighting::Silent => silent += 1,
+                }
+                if w.observe(s) == Some(true) {
+                    ups += 1;
+                }
+                if trace {
+                    println!(
+                        "PASS {t} {s:?} {} title {:?} / {:?}, {} rows: {}",
+                        if w.in_force() { "up" } else { "--" },
+                        b.title,
+                        b.subtitle,
+                        b.rows.len(),
+                        b.rows
+                            .iter()
+                            .map(|r| r.name.as_deref().unwrap_or("~"))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    );
+                }
+                passes.push((s == Sighting::Event, w.in_force()));
+            }
+            let first = passes.iter().position(|p| p.0);
+            let last = passes.iter().rposition(|p| p.0);
+            let (span, bare) = match (first, last) {
+                (Some(a), Some(z)) => (z - a + 1, passes[a..=z].iter().filter(|p| !p.1).count()),
+                _ => (0, 0),
+            };
+            println!(
+                "{}: {n} passes, {ev} event ({headed} by the header), {other} other, {silent} silent; taken up {ups}x, and of the {span} passes from the first sighting to the last it did not stand for {bare}",
+                f.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+            );
+        }
     }
 }

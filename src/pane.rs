@@ -85,7 +85,7 @@ pub async fn run(
                 );
             }
             let named = b.rows.iter().filter(|x| x.name.is_some()).count();
-            let verdict = match marathon::classify(&b, &cfg, None) {
+            let verdict = match marathon::classify_at(&b, &cfg, None, crate::util::unix_ms()) {
                 marathon::Verdict::Board(a) => format!("board-mode {:?}", a.name),
                 marathon::Verdict::Other => "other".to_string(),
                 marathon::Verdict::Silent => "silent".to_string(),

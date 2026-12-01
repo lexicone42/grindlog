@@ -12,7 +12,10 @@ broadcast into `arcathlon-db/vod-<id>.db` with its board log beside it, and
 every completed row of the board lands as a run of its own game under
 category `Arcathlon`. It bakes its own config (the marathon total as the
 timer, the pane crop raised to take in the title row, `[[games]] mode =
-"board"`), so it needs no live config and cannot touch the live database.
+"board"`, and `measure_pane = false` so that every pane pass reads that whole
+crop: with the measured geometry the passes after the first read the time
+columns alone, no row had a name, and by November 2026 the replay recorded
+nothing), so it needs no live config and cannot touch the live database.
 Start it at second 0: a row that already carries its time when the board
 first comes into view was finished before the bot looked and is not
 recorded. `debug.board_log` is what to read when a game is missing — the
@@ -60,6 +63,124 @@ module: a roster that named the wrong game would name it wrong for both.
 What it scores is the plumbing — which rows were played, which were
 recorded, at what time, under which of the event's games — and `roster.rs`'s
 own tests hold the other end.
+
+
+## Live, a marathon records nothing
+
+The live bot does not track an Arcathlon by its rows. Its crops are drawn
+for his run panes, where the names column is out of frame and a re-anchor
+follows the timer; the replay's are drawn round the whole board with the
+re-anchor off (see the last section). So live has one job on a marathon day,
+and it is to keep out of the database: the big timer there is the event's
+running total, it pauses between games and never resets, and the run state
+machine reads every pause as a finish. With `follow_title = "any"` and the
+Arcathlon entry in runs mode, November 2026 went in as 605 finished runs of a
+game called "Arcathlon" (344 on one day, every one starting in the same
+minute), 169 more under whichever row or fragment of the header a pass took
+for the title ("Shadowgate", "thion 2"), and two under the Big 20's board.
+
+Three rules, none of them configuration:
+
+- **An event board nobody tracks suspends the timer** (`marathon::sighting`,
+  `marathon::Untracked`). A pane pass is a sighting of one when the header
+  carries the event's title on either line (`roster::EVENT_TITLES`, compiled
+  in, not in the roster file: "arcath", "randomized", and the clipped
+  "athlon"/"thlon" a crop starting inside the pane reads), when three rows
+  name three different shipped games, or when the header's two lines are
+  two games with no rows under them (the last two rows read as a header:
+  "Rygar" over "TMNT"). Two sightings running take it up, and from then the
+  frame loop feeds the state machine nothing and drops what it had open,
+  exactly as under a tracked marathon. Three passes running that read as
+  something else let it go: the tracked game's header, or, over two split
+  rows or more, a header with a shipped game or a category on one of its
+  lines ("Kid Icarus" over "Any%"), which is what a practice pane's header
+  is. Nothing else does but the end of the broadcast. A header nothing can
+  place over rows without names says nothing, because that is how this
+  board reads under crops that do not fit it ("In #6 ee" for "Arcathlon
+  #6", for two hours of 2026-11-16), and neither a time limit nor the timer
+  going back to zero lets it go: the board has gone half an hour and more
+  without a sighting, and under the live layouts the crop sits on the
+  game's own segment timer for whole stretches, which restarts at every
+  game (48 times inside the eleven November marathons). The cost is that
+  practice after a marathon on a pane whose header reads as neither a
+  shipped game nor a category is not recorded for the rest of that
+  broadcast. The log says `event board ... records nothing until the board
+  goes` and `event board gone`; the session's events carry both.
+  Measured over the nightly self-audit's board logs
+  (`NG_BOARD_LOGS=self-audit cargo test --release sightings_over_board_logs
+  -- --ignored --nocapture`): on the 25 broadcasts from 2026-10-01 to 11-06
+  with a board log, none a marathon, one sighting in 20,849 passes and
+  nothing ever taken up; on each of the eleven November marathons, taken up
+  once and standing on every pass from the one after its first sighting to
+  its last, and let go before the first practice run after it finished. Two of those
+  days are fixtures (`tests/fixtures/untracked/`), with every finish the
+  deployed build made of the timer: all of the marathon's fall while the
+  board stands, and none of the practice after it.
+- **A dated event that has been run is claimed by its title alone**
+  (`marathon::classify_at`). The Big 20's entry was the only board-mode one,
+  two rows naming two of its games was all it asked of an untitled board,
+  and Arcathlon #10 shares four games with the race: the `big20-race`
+  layout took the lock on Arcathlon boards 613 times in November. From the
+  day after the roster's `date` the entry is started by a title that names
+  it and by nothing else. An undated file (the Arcathlon's) is never over.
+- **A roster game's practice run keeps the category his pane prints.** A
+  game on a roster with no category of its own was filed under
+  `other_category`; with #10 on the roster that would have moved Kid Icarus
+  from "Any%", where the vote had filed 43 runs, to "Other". Under `any` the
+  line read under the header is the category, `other_category` only when
+  none reads.
+
+The marathon itself is landed from its VOD the night after, by the next
+section's script.
+
+## Landing a marathon by cron
+
+Nobody has to be there for a marathon to reach the site: a replay of the
+VOD tracks the board (the live bot does not), and
+`scripts/import-marathons.sh` runs that replay, checks it and imports it.
+It is written for cron at 05:30, and its line in `scripts/crontab.example`
+is commented out until the script has done one marathon end to end by hand
+on the box (docs/operations.md, *The nightly marathon import*):
+
+1. It lists the channel's VODs whose title contains "arcathlon", oldest
+   first, and skips the ones in `arcathlon-db/marathons-done.txt` and
+   `marathons-failed.txt`, the 0.0 h stubs Twitch lists beside a restarted
+   stream, and the broadcast still on air: it asks Twitch which archive the
+   channel is recording now, because an open session in the live database
+   only says so while the bot is up, and a VOD replayed while it grows
+   gives a pass of five to nine rows that passes every check below. When
+   Twitch cannot be asked, nothing is replayed that night. Two a night at
+   most (`MARATHON_MAX`).
+2. `replay-arcathlon.sh <id>` from second 0.
+3. The pass has to be sane: the session closed, between five and ten rows
+   (`MARATHON_MIN_ROWS`), no game twice, and `audit --dir` finding nothing
+   recorded that the board's own key does not account for (`extra=0
+   misfiled=0 dup=0`). A pass with no rows on which no board was ever taken
+   up is a day titled Arcathlon that was not one ("Arcathlon #10 planning")
+   and goes in the done list as that.
+4. The live database must hold no run of its own inside the marathon, from
+   its first row's start to its last row's end. The bot stands aside on an
+   event board, so there is none; the days from before it did (November
+   2026) are refused until their junk rows are removed, or the site would
+   show each of them twice, the right rows beside the wrong ones.
+5. A rehearsal on a `.backup` copy of the live database:
+   `import-arcathlon.sh` with `LIVE=<copy>`, and a fingerprint of everything
+   it must not touch taken before and after (every run not of this VOD's
+   own import, every other session, the splits, the settings). Only a
+   rehearsal that lands exactly the pass's rows and moves nothing else is
+   followed by the import, which is checked the same way.
+6. `--deploy` rebuilds the site once at the end.
+
+Anything that fails is said once through `scripts/notify.sh`, logged in
+`logs/import-marathons.log`, and listed in `marathons-failed.txt` so it is
+not replayed every night; `scripts/import-marathons.sh <id>` retries it,
+`--dry-run` stops after the rehearsal, and `--no-replay` takes the pass
+already in `$ARCA_OUT` (after a replay by hand). It never touches a session
+it did not write, and it does not remove anything the live bot recorded for
+the day: the junk rows of November 2026 (the marathon's total filed as
+runs, before the live bot learned to stand aside) are a separate,
+deliberate DELETE, and until it is done the script refuses those days (step
+4).
 
 ## The race board (Big 20)
 

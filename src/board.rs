@@ -242,7 +242,7 @@ pub(crate) fn into_lines(mut boxes: Vec<(R, String)>) -> Vec<Vec<(R, String)>> {
 ///
 /// OCR reads "%" from these panes reliably, but reads it as "7", "Z" or
 /// nothing often enough that the word list has to stand on its own.
-fn reads_as_category(s: &str) -> bool {
+pub(crate) fn reads_as_category(s: &str) -> bool {
     const WORDS: [&str; 8] = [
         "glitchless",
         "warpless",
@@ -691,7 +691,7 @@ pub(crate) fn edit_close(a: &str, b: &str) -> bool {
 /// its length in edits — the same tolerance `game_matches` uses, applied to
 /// the word rather than the whole line, since the rest of the title
 /// ("Randomized ", "#6") is not the part being matched.
-fn word_matches(norm_title: &str, m: &str) -> bool {
+pub(crate) fn word_matches(norm_title: &str, m: &str) -> bool {
     if m.is_empty() {
         return false;
     }

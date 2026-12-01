@@ -601,6 +601,17 @@ layout, a charity relay included. For a multi-game day that is not this
 event, give it its own `[[games]]` entry in board mode (the title then picks
 between them), or leave board mode off while it runs.
 
+Two things narrow that. An entry whose roster is a dated event that has
+been run (`date` in the roster file; the Big 20's) is started by a title
+that names it and by nothing else from the day after: his Arcathlon #10
+shares four games with the race, and a month after it the race's entry was
+still taking Arcathlon boards by their rows. And a board of the shipped
+events that NO entry tracks by its rows — the Arcathlon under the live
+configuration, where its entry is in runs mode — is still recognised
+(`marathon::sighting`) and suspends the timer for as long as it is up: the
+total on it is not a run of anything, and the event is recorded from the
+VOD instead (docs/marathons.md, *Live, a marathon records nothing*).
+
 A marathon has no resets — he plays each game to the end — so every row
 completes exactly once, and when it does the board prints the authoritative
 time. Each completed row is recorded as one finished run: `game` is the

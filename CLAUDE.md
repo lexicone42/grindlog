@@ -123,6 +123,17 @@ Three rules that must not be got wrong:
   morning and a marathon in the afternoon of the same one. Rehearse with
   `LIVE=<a copy>` first; doing so is what caught an import that would have
   deleted 1888 Ninja Gaiden runs.
+- **Live records nothing on a marathon board, on purpose.** Its timer is the
+  event's total and every pause reads as a finish (776 junk rows in November
+  2026), so a pane that sights an event board (`marathon::sighting`: the
+  header's title, three rows naming three shipped games, or two games as
+  the header) suspends the timer until the board goes. The marathon lands
+  the night after through `scripts/import-marathons.sh` (written for cron at 05:30, its line in
+  `scripts/crontab.example` commented out until it has run end to end once:
+  replay, sanity, audit, a rehearsal on a copy with before/after counts,
+  then the import). A new event needs its roster in
+  `assets/arcathlon-rosters.toml` and a rebuild, or its rows are filed as
+  read; a new title wording needs a fragment in `roster::EVENT_TITLES`.
 - Run `scripts/audit-arcathlon.sh` before and after any change to
   `marathon.rs`, `roster.rs`, `signature.rs` or the gate in `sanity.rs`,
   and diff the `REC`, `BAD` and `SUM` lines. Run `scripts/audit-race.sh` too: it
