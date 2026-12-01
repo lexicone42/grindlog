@@ -129,6 +129,11 @@ follow_title = "any"
 # The tracked best only spans what the bot has seen; his LiveSplit comparison
 # is seasonal, so call it what it is.
 record_label = "season best"
+# The first day of each season after the one tracking began in. He came back
+# to Ninja Gaiden on 2026-11-25 with a reset splits file: from that day the
+# record to beat is the best finish since, and the site shows that season's
+# records and golds (docs/operations.md).
+seasons = ["2026-11-25"]
 # His season best when tracking started, read off the LiveSplit comparison
 # column (his comparison IS seasonal bests; he resets his splits file every
 # season, roughly 3-4 months). Only a fallback: once the bot has read the
