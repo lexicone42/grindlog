@@ -224,7 +224,8 @@ async fn build_reply(ctx: &ChatCtx, cmd: &Cmd) -> Result<Option<String>> {
     let reply = match cmd {
         Cmd::Malformed(usage) => Some((*usage).to_string()),
         Cmd::Pb => {
-            let tracked = db::personal_best(&ctx.pool, &game, &category).await?;
+            let since = ctx.shared.record_since(&game);
+            let tracked = db::personal_best_since(&ctx.pool, &game, &category, since).await?;
             let label = &ctx.shared.record_label;
             let baseline = *ctx.shared.baseline_best_ms.read().await;
             match (tracked, baseline) {
@@ -355,24 +356,27 @@ async fn build_reply(ctx: &ChatCtx, cmd: &Cmd) -> Result<Option<String>> {
                     Some(last) => {
                         // Against the best tracked run, named by what the
                         // config calls the record ("PB", "season best").
-                        let vs_record = match db::personal_best(&ctx.pool, &game, &category).await?
-                        {
-                            Some(pb) => db::run_splits(&ctx.pool, pb.id)
+                        let since = ctx.shared.record_since(&game);
+                        let vs_record =
+                            match db::personal_best_since(&ctx.pool, &game, &category, since)
                                 .await?
-                                .iter()
-                                .find(|s| s.act_index == last.act_index as i64)
-                                .map(|s| {
-                                    let d = last.cumulative_ms - s.cumulative_ms;
-                                    let label = &ctx.shared.record_label;
-                                    if d <= 0 {
-                                        format!(" — {} ahead of {label} pace", format_ms(-d))
-                                    } else {
-                                        format!(" — {} behind {label} pace", format_ms(d))
-                                    }
-                                })
-                                .unwrap_or_default(),
-                            None => String::new(),
-                        };
+                            {
+                                Some(pb) => db::run_splits(&ctx.pool, pb.id)
+                                    .await?
+                                    .iter()
+                                    .find(|s| s.act_index == last.act_index as i64)
+                                    .map(|s| {
+                                        let d = last.cumulative_ms - s.cumulative_ms;
+                                        let label = &ctx.shared.record_label;
+                                        if d <= 0 {
+                                            format!(" — {} ahead of {label} pace", format_ms(-d))
+                                        } else {
+                                            format!(" — {} behind {label} pace", format_ms(d))
+                                        }
+                                    })
+                                    .unwrap_or_default(),
+                                None => String::new(),
+                            };
                         Some(format!(
                             "{} done at {}{vs_record} (timer ~{timer})",
                             last.act_name,
@@ -575,6 +579,7 @@ mod tests {
             current_splits: RwLock::new(Vec::new()),
             record_label: record_label.into(),
             baseline_best_ms: RwLock::new(None),
+            season: None,
         });
         let cfg = ChatCfg {
             enabled: true,

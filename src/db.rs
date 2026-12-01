@@ -516,17 +516,45 @@ pub async fn next_attempt_number(pool: &SqlitePool, game: &str, category: &str) 
     Ok(n + 1)
 }
 
+/// Settings key: when `ls_season_best_ms` was read off the layout (unix ms).
+pub const SEASON_BEST_AT_KEY: &str = "ls_season_best_at_ms";
+
+/// Does a season best read off the layout at `read_at` still stand as the
+/// time to beat in a season that began at `season_start`? With no season
+/// configured it always does; with one, only a reading made since it began
+/// (a reading with no recorded time predates the setting, and the season).
+pub fn season_reading_stands(read_at: Option<i64>, season_start: Option<i64>) -> bool {
+    match (season_start, read_at) {
+        (None, _) => true,
+        (Some(s), Some(at)) => at >= s,
+        (Some(_), None) => false,
+    }
+}
+
 pub async fn personal_best(
     pool: &SqlitePool,
     game: &str,
     category: &str,
 ) -> Result<Option<RunRow>> {
+    personal_best_since(pool, game, category, 0).await
+}
+
+/// The fastest finish among runs started at or after `since_ms`: the best
+/// of a season (`game.seasons`).
+pub async fn personal_best_since(
+    pool: &SqlitePool,
+    game: &str,
+    category: &str,
+    since_ms: i64,
+) -> Result<Option<RunRow>> {
     let row = sqlx::query_as::<_, RunRow>(
         "SELECT * FROM runs WHERE game = ? AND category = ? AND outcome = 'finished' \
-         AND final_time_ms IS NOT NULL ORDER BY final_time_ms ASC, id ASC LIMIT 1",
+         AND final_time_ms IS NOT NULL AND started_at_ms >= ? \
+         ORDER BY final_time_ms ASC, id ASC LIMIT 1",
     )
     .bind(game)
     .bind(category)
+    .bind(since_ms)
     .fetch_optional(pool)
     .await?;
     Ok(row)
@@ -907,6 +935,17 @@ pub struct Gold {
 /// that column can only hold a misread of the comparison row. `samples` is
 /// the number of recorded segments for the act, before this filter.
 pub async fn golds(pool: &SqlitePool, game: &str, category: &str) -> Result<Vec<Gold>> {
+    golds_between(pool, game, category, 0, i64::MAX).await
+}
+
+/// The golds of the runs started in `[from_ms, until_ms)`: a season's.
+pub async fn golds_between(
+    pool: &SqlitePool,
+    game: &str,
+    category: &str,
+    from_ms: i64,
+    until_ms: i64,
+) -> Result<Vec<Gold>> {
     let rows = sqlx::query(
         /* A gold is the fastest segment that is plausible. Plausible means: not
            more than 15% under the act's MEDIAN (a real personal gold sits a
@@ -920,7 +959,8 @@ pub async fn golds(pool: &SqlitePool, game: &str, category: &str) -> Result<Vec<
                   ROW_NUMBER() OVER (PARTITION BY s.act_index ORDER BY s.segment_ms) AS rk, \
                   COUNT(*) OVER (PARTITION BY s.act_index) AS cnt \
            FROM splits s JOIN runs r ON r.id = s.run_id \
-           WHERE r.game = ? AND r.category = ? AND s.segment_ms IS NOT NULL), \
+           WHERE r.game = ? AND r.category = ? AND s.segment_ms IS NOT NULL \
+             AND r.started_at_ms >= ? AND r.started_at_ms < ?), \
          med AS (SELECT act_index, segment_ms AS m FROM seg WHERE rk = (cnt + 1) / 2), \
          last AS (SELECT MAX(act_index) AS i FROM seg), \
          ok AS ( \
@@ -934,6 +974,8 @@ pub async fn golds(pool: &SqlitePool, game: &str, category: &str) -> Result<Vec<
     )
     .bind(game)
     .bind(category)
+    .bind(from_ms)
+    .bind(until_ms)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1384,6 +1426,33 @@ mod tests {
             session_id: None,
             ls_attempt: None,
         }
+    }
+
+    /// A season starts over: the best since its first day is not the best
+    /// of all time, and a season with no finish yet has none.
+    #[tokio::test]
+    async fn the_best_of_a_season_counts_only_its_own_runs() {
+        let (_dir, pool) = test_pool().await;
+        insert_run(&pool, run("smb", 1, 1000, Some(295_000)))
+            .await
+            .unwrap();
+        insert_run(&pool, run("smb", 2, 5000, Some(305_000)))
+            .await
+            .unwrap();
+        let since = |s| personal_best_since(&pool, "smb", "Any%", s);
+        assert_eq!(
+            since(0).await.unwrap().unwrap().final_time_ms,
+            Some(295_000)
+        );
+        assert_eq!(
+            since(4000).await.unwrap().unwrap().final_time_ms,
+            Some(305_000)
+        );
+        assert!(since(6000).await.unwrap().is_none());
+        assert!(season_reading_stands(None, None));
+        assert!(!season_reading_stands(None, Some(4000)));
+        assert!(!season_reading_stands(Some(3000), Some(4000)));
+        assert!(season_reading_stands(Some(4500), Some(4000)));
     }
 
     #[tokio::test]

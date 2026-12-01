@@ -249,6 +249,12 @@ category = "Any%"
                                 # Pad end_ms a little above typical split times;
                                 # the final act has no end_ms
 # record_label = "PB"           # what the tracked best is called
+# seasons = ["2026-11-25"]      # first day of each later season, oldest first,
+                                #   for a runner who resets his splits file by
+                                #   season: from that day the record to beat is
+                                #   the best finish since, and the site shows
+                                #   records, the finish chart and golds one
+                                #   season at a time
 # baseline_best = "4:55.6"      # best from before tracking (a record must beat
                                 #   it). Only a starting value: once the layout
                                 #   shows a season best (a row labelled with the

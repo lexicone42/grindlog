@@ -610,6 +610,14 @@ pub struct GameCfg {
     /// remembered across restarts, so a season rollover needs no edit here.
     #[serde(default)]
     pub baseline_best: Option<String>,
+    /// The first day of each season after the one tracking began in, oldest
+    /// first ("2026-11-25"; days are this machine's, like every day the
+    /// database groups by). The runner resets his splits file with a season,
+    /// so from that day the record to beat is the best finish since, the
+    /// site's records and golds start over, and a season best read off the
+    /// layout before that day is no longer the one to beat.
+    #[serde(default)]
+    pub seasons: Vec<String>,
     /// Only record runs while the layout's own title row names this game.
     /// Lets a marathon broadcast be captured, recording just the segments
     /// that are actually this game. Off by default: a misread title would
@@ -665,6 +673,20 @@ impl GameCfg {
             .as_deref()
             .and_then(crate::timeparse::parse_time)
     }
+
+    /// The configured season starts as unix ms, oldest first; a day that
+    /// does not parse is dropped (validation refuses one).
+    pub fn season_starts_ms(&self) -> Vec<i64> {
+        self.seasons
+            .iter()
+            .filter_map(|d| crate::util::local_day_ms(d))
+            .collect()
+    }
+
+    /// Where the season in force at `now_ms` began, if one is configured.
+    pub fn season_start_ms(&self, now_ms: i64) -> Option<i64> {
+        self.season_starts_ms().into_iter().rfind(|s| *s <= now_ms)
+    }
 }
 
 impl Default for GameCfg {
@@ -678,6 +700,7 @@ impl Default for GameCfg {
             record_label: d_record_label(),
             references: Vec::new(),
             baseline_best: None,
+            seasons: Vec::new(),
             require_title_match: false,
             follow_title: FollowTitle::Off,
             public_vod_links: false,
@@ -849,6 +872,19 @@ impl Config {
             bail!(
                 "game.baseline_best {:?} is unparseable",
                 self.game.baseline_best
+            );
+        }
+        let starts = self.game.season_starts_ms();
+        if starts.len() != self.game.seasons.len() {
+            bail!(
+                "game.seasons {:?}: every entry must be a day, YYYY-MM-DD",
+                self.game.seasons
+            );
+        }
+        if starts.windows(2).any(|w| w[0] >= w[1]) {
+            bail!(
+                "game.seasons {:?} must be in order, oldest first",
+                self.game.seasons
             );
         }
         // `follow_title = "log"` and `require_title_match` belong together
@@ -1025,6 +1061,32 @@ mod tests {
         cfg.stream.channel = cfg.stream.channel.trim().to_ascii_lowercase();
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Season starts are days, in order; the season in force is the last
+    /// one that has begun.
+    #[test]
+    fn seasons_are_days_in_order() {
+        let with = |s: &str| {
+            parse(&format!(
+                "[stream]\nchannel = \"x\"\n[game]\nseasons = {s}\n"
+            ))
+        };
+        let cfg = with("[\"2026-08-01\", \"2026-11-25\"]").unwrap();
+        let starts = cfg.game.season_starts_ms();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(cfg.game.season_start_ms(starts[0] - 1), None);
+        assert_eq!(cfg.game.season_start_ms(starts[0]), Some(starts[0]));
+        assert_eq!(cfg.game.season_start_ms(starts[1] + 5), Some(starts[1]));
+        assert!(with("[\"2026-11-25\", \"2026-08-01\"]").is_err());
+        assert!(with("[\"November\"]").is_err());
+        assert_eq!(
+            parse("[stream]\nchannel = \"x\"\n")
+                .unwrap()
+                .game
+                .season_start_ms(0),
+            None
+        );
     }
 
     /// The two configs in the repository parse: the example everyone copies,

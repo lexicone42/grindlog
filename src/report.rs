@@ -597,6 +597,49 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
                 references.push(serde_json::json!({"label": label, "ms": ms}));
             }
         }
+        // The seasons, oldest first: the one tracking began in, then one
+        // per configured start. Each carries what starts over with his
+        // splits file: the record progression, the golds and the time to
+        // beat from before the bot could see (the first season's configured
+        // baseline, or a season best read off the layout during the season
+        // it is listed under).
+        let stored_best = db::get_setting(&pool, "ls_season_best_ms")
+            .await?
+            .and_then(|s| s.parse::<i64>().ok());
+        let stored_at = db::get_setting(&pool, db::SEASON_BEST_AT_KEY)
+            .await?
+            .and_then(|s| s.parse::<i64>().ok());
+        let spans = season_spans(&cfg.game.season_starts_ms(), util::unix_ms());
+        let mut seasons = Vec::new();
+        for (i, (from, until)) in spans.iter().copied().enumerate() {
+            let runs: Vec<stats::RunBrief> = brief
+                .iter()
+                .filter(|r| r.started_at_ms >= from && r.started_at_ms < until)
+                .cloned()
+                .collect();
+            let baseline = season_baseline(
+                i,
+                (from, until),
+                stored_best,
+                stored_at,
+                cfg.game.baseline_best_ms(),
+            );
+            seasons.push(serde_json::json!({
+                "index": i,
+                // Null for the first season: it began before tracking did.
+                "start_ms": (i > 0).then_some(from),
+                "end_ms": (until != i64::MAX).then_some(until),
+                "first_run_ms": runs.first().map(|r| r.started_at_ms),
+                "last_run_ms": runs.last().map(|r| r.started_at_ms),
+                "attempts": runs.len(),
+                "finished": runs.iter().filter(|r| r.finished).count(),
+                "best_ms": runs.iter().filter(|r| r.finished).filter_map(|r| r.final_time_ms).min(),
+                "baseline_best_ms": baseline,
+                "pb_history": stats::pb_history(&runs),
+                "golds": db::golds_between(&pool, &game, &category, from, until).await?,
+            }));
+        }
+        let current_baseline = seasons.last().and_then(|s| s["baseline_best_ms"].as_i64());
         let doc = serde_json::json!({
             "generated_at_ms": util::unix_ms(),
             "current_game": game,
@@ -605,10 +648,10 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
             "references": references,
             // The layout's own season best outranks the configured baseline:
             // it is what his comparison column actually shows.
-            "baseline_best_ms": db::get_setting(&pool, "ls_season_best_ms")
-                .await?
-                .and_then(|s| s.parse::<i64>().ok())
-                .or(cfg.game.baseline_best_ms()),
+            // Of the season in force: with `game.seasons` configured, a
+            // reading or a baseline from an earlier season is not it.
+            "baseline_best_ms": current_baseline,
+            "seasons": seasons,
             "ls_pb_ms": db::get_setting(&pool, "ls_pb_ms")
                 .await?
                 .and_then(|s| s.parse::<i64>().ok()),
@@ -1473,6 +1516,44 @@ mod tests {
 /// Gaiden", the panel no longer matched the tracked game, and it linked
 /// "its times" to a page of three marathon rows instead of his 3,200
 /// attempts. A sequel is not it: "Ninja Gaiden II" stays Ninja Gaiden II.
+/// The seasons as `[from, until)` spans of unix ms, oldest first: all time
+/// before the first configured start, then one per start that has begun.
+fn season_spans(starts: &[i64], now_ms: i64) -> Vec<(i64, i64)> {
+    let begun: Vec<i64> = starts.iter().copied().filter(|s| *s <= now_ms).collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    for s in begun {
+        out.push((from, s));
+        from = s;
+    }
+    out.push((from, i64::MAX));
+    out
+}
+
+/// The time to beat that a season brought with it from outside the
+/// tracked runs. A season best read off the layout belongs to the season it
+/// was read in (a reading with no recorded time, to the first); the
+/// configured baseline belongs to the first season, where it stands in
+/// until the layout is read.
+fn season_baseline(
+    index: usize,
+    span: (i64, i64),
+    stored_best: Option<i64>,
+    stored_at: Option<i64>,
+    configured: Option<i64>,
+) -> Option<i64> {
+    let read_here = match stored_at {
+        Some(at) => at >= span.0 && at < span.1,
+        None => index == 0,
+    };
+    let read = stored_best.filter(|_| read_here);
+    if index == 0 {
+        read.or(configured)
+    } else {
+        read
+    }
+}
+
 fn now_name(raw: &str, tracked: &str) -> String {
     let base = tracked.split(" (").next().unwrap_or(tracked).trim();
     if crate::board::game_matches(raw, tracked) {
@@ -1482,6 +1563,45 @@ fn now_name(raw: &str, tracked: &str) -> String {
         Some(c) if c.eq_ignore_ascii_case(base) => tracked.to_string(),
         Some(c) => c,
         None => raw.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod season_tests {
+    use super::{season_baseline, season_spans};
+
+    #[test]
+    fn seasons_split_time_at_each_start_that_has_begun() {
+        assert_eq!(season_spans(&[], 500), vec![(0, i64::MAX)]);
+        assert_eq!(
+            season_spans(&[100, 300], 500),
+            vec![(0, 100), (100, 300), (300, i64::MAX)]
+        );
+        // A start still in the future is not a season yet.
+        assert_eq!(
+            season_spans(&[100, 900], 500),
+            vec![(0, 100), (100, i64::MAX)]
+        );
+    }
+
+    /// The 11:35.1 read off the layout before seasons were recorded belongs
+    /// to the first season; the season that began on 2026-11-25 has no
+    /// outside time to beat until its own row is read.
+    #[test]
+    fn a_layout_reading_belongs_to_the_season_it_was_read_in() {
+        let (first, second) = ((0, 100), (100, i64::MAX));
+        let read = Some(695_100);
+        assert_eq!(season_baseline(0, first, read, None, Some(700_000)), read);
+        assert_eq!(season_baseline(1, second, read, None, Some(700_000)), None);
+        assert_eq!(season_baseline(1, second, read, Some(150), None), read);
+        assert_eq!(
+            season_baseline(0, first, read, Some(150), Some(700_000)),
+            Some(700_000)
+        );
+        assert_eq!(
+            season_baseline(0, (0, i64::MAX), None, None, Some(700_000)),
+            Some(700_000)
+        );
     }
 }
 

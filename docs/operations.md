@@ -70,6 +70,20 @@ scripts `curl`, `jq` and `flock`, and `deploy-site.sh` the AWS CLI.
   be read, or a `lifetime_sob` rectangle that does not span them, leaves the
   previous value in force. Delete the `ls_season_best_ms` row from
   `settings` to fall back to the config value.
+- That works only while his layout prints a season-best row. The layout of
+  November 2026 has none, and the 11:35.1 read in the summer stayed the time
+  to beat into a season whose best was 11:45.0. So a season is declared:
+  add its first day to `game.seasons` in `live.toml` (`seasons =
+  ["2026-11-25"]`, oldest first, the machine's days) and roll out. From that
+  day the record to beat, in the log, in chat (`!pb`, `!pace`) and in the
+  feed's `latest.json`, is the best finish since; a season best read off
+  the layout counts only if it was read since the season began (its time is
+  stored as `ls_season_best_at_ms`); and `report --json` carries `seasons`,
+  one per season with its own record progression and golds. The page shows
+  the season in force and links the earlier ones (`?season=1`,
+  `?season=all`); attempts, streaks, the death chart and the daily log
+  stay of every run. A new field: the binary ships first, the `live.toml`
+  line in a second pull request.
 - The binary re-execs itself once with `OMP_THREAD_LIMIT=1` when the variable
   is unset (libgomp reads it before `main`, so setting it later is too late):
   on these small crops one OpenMP thread is faster per call, and several
