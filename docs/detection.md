@@ -76,7 +76,13 @@ frame and, taking turns, at a grid of pixel offsets up to
 last locked). A position that parses consistently — frozen, or advancing
 with the clock — on five looks becomes the lock (ten when it belongs to a
 different layout than the last lock, so overlapping rectangles cannot steal a
-scene); digits touching the crop edge disqualify a position however well
+scene). A position holding its streak on one unchanging value of ten
+seconds or more waits while another layout reads like a timer, changing or
+at rest (0.00, or his start offset, read as 5.00): the
+marathon layout's crop lies over the "Sum of Best Segments" row of the
+Ninja Gaiden pane, and that printed 11:31.5 once took the lock ahead of the
+timer at rest beside it. Alone on screen a frozen value still locks. Digits
+touching the crop edge disqualify a position however well
 they parse, and with the glyph reader a probe position with nothing
 glyph-shaped in it is not sent to tesseract at all (see *Reading the timer
 with templates*). On an unchanged frame the probe is skipped, at most three
