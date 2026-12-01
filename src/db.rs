@@ -518,6 +518,9 @@ pub async fn next_attempt_number(pool: &SqlitePool, game: &str, category: &str) 
 
 /// Settings key: when `ls_season_best_ms` was read off the layout (unix ms).
 pub const SEASON_BEST_AT_KEY: &str = "ls_season_best_at_ms";
+/// Settings key: when `ls_sob_ms` was last read off the layout (unix ms), so
+/// the site can tell which season a sum of best belongs to.
+pub const SOB_AT_KEY: &str = "ls_sob_at_ms";
 
 /// Does a season best read off the layout at `read_at` still stand as the
 /// time to beat in a season that began at `season_start`? With no season

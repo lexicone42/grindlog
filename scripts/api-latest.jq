@@ -13,7 +13,7 @@ def season_best:
   else .baseline_best_ms end;
 
 def fmt: if . == null then null else
-  ((. / 100 | round) as $t | ($t / 600 | floor) as $m | ($t - $m * 600) as $r
+  ((. / 100 | floor) as $t | ($t / 600 | floor) as $m | ($t - $m * 600) as $r
    | ($r / 10 | floor) as $s | ($r - $s * 10) as $d
    | if $m > 0 then "\($m):\(if $s < 10 then "0" else "" end)\($s).\($d)" else "\($s).\($d)" end) end;
 

@@ -2442,9 +2442,15 @@ async fn record_reference(
         warn!("failed to store {}: {e:#}", kind.describe());
         return;
     }
-    if kind == RefKind::SeasonBest {
-        // When it was read, so a later season can tell it is not its own.
-        let _ = db::set_setting(pool, SEASON_BEST_AT_KEY, &util::unix_ms().to_string()).await;
+    // When it was read, so a later season can tell it is not its own.
+    match kind {
+        RefKind::SeasonBest => {
+            let _ = db::set_setting(pool, SEASON_BEST_AT_KEY, &util::unix_ms().to_string()).await;
+        }
+        RefKind::SumOfBest => {
+            let _ = db::set_setting(pool, db::SOB_AT_KEY, &util::unix_ms().to_string()).await;
+        }
+        _ => {}
     }
     refs.mark(kind, ms);
     health.event(

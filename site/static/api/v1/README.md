@@ -13,7 +13,9 @@ file changes.
 
 All times are integers in **milliseconds**; fields ending in `_ms` are
 durations or epoch timestamps (UTC), and most carry a formatted twin without
-the suffix (`"11:35.1"`). Days (`"2026-09-04"`) are the streamer's local day
+the suffix (`"11:35.1"`), cut to the tenth the way LiveSplit and the page
+show a time (709160 ms is `"11:49.1"`; until 2026-12 latest.json rounded it
+to `"11:49.2"`). Days (`"2026-09-04"`) are the streamer's local day
 (`timezone`, an IANA name; `day_offset_minutes` is the offset in force at
 build time).
 
@@ -21,12 +23,12 @@ build time).
 
 | file | what | size |
 |---|---|---|
-| `/api/v1/latest.json` | state of the grind in one small document | ~3 KB |
-| `/api/v1/summary.json` | every aggregate the site shows, no per-run rows | ~35 KB |
-| `/api/v1/report.json` | the whole dataset: runs, splits, sessions | ~1 MB (85 KB gzipped) |
+| `/api/v1/latest.json` | state of the grind in one small document | ~4 KB |
+| `/api/v1/summary.json` | every aggregate the site shows, no per-run rows | ~800 KB (~100 KB gzipped) |
+| `/api/v1/report.json` | the whole dataset: runs, splits, sessions | ~7 MB (~570 KB gzipped) |
 | `/api/v1/index.json` | manifest: files, byte sizes, build time | <1 KB |
-| `/api/v1/manifest.json` | the per-day feed's index: every day file with size and sha256, the records, the last transition | ~7 KB |
-| `/api/v1/days/<YYYY-MM-DD>.json` | one broadcast day: its runs with splits, its sessions with capture health | 15–80 KB |
+| `/api/v1/manifest.json` | the per-day feed's index: every day file with size and sha256, the records, the last transition | ~17 KB |
+| `/api/v1/days/<YYYY-MM-DD>.json` | one broadcast day: its runs with splits, its sessions with capture health | under 1 KB to ~120 KB |
 | `/api/v1/history.json` | per-day stats and every finish, no runs | ~30 KB |
 | `/api/v1/schema.json` | JSON Schema of the manifest, a day file and history | ~18 KB |
 | `/api/index.json` | version root: which versions exist | <1 KB |
@@ -100,7 +102,8 @@ configured baseline; null in a later season until the row is read),
 `seasons` (oldest first, one per season of his splits file: `index`,
 `start_ms`/`end_ms` (null = open), `first_run_ms`, `last_run_ms`,
 `attempts`, `finished`, `best_ms`, `baseline_best_ms`, `pb_history`,
-`golds`), `ls_pb_ms`, `ls_sob_ms`, `day_offset_minutes`, `acts`,
+`golds`, and of that season's runs `streaks`, `death_chart`, `survival`, and
+`ls_sob_ms` — his sum of best off the layout when it was read in that season), `ls_pb_ms`, `ls_sob_ms`, `day_offset_minutes`, `acts`,
 `summaries` (per game/category totals), `today`, `daily`
 (`[{day, attempts, finished, resets, best_ms, first_no, last_no}]`, oldest
 first), `death_chart`, `survival` (note: here the count field is named
@@ -138,9 +141,24 @@ Everything in `summary.json` plus:
 - `other_events` — his marathons and practice days, newest first: `day`,
   `label` (the event, or the games practised), `practice`, `randomized`,
   `total_ms` and `games[]` with each row's `final_time_ms`/`last_timer_ms`.
-- `big20` — the race he is preparing for: `race`, `date`, `url`, `games[]`
+  Only a marathon (an Arcathlon) and a full run of the race are events
+  (`practice: false`); any other session of other games is practice,
+  whatever category its rows carry. `total_ms` is the event's own rows
+  added up, null for practice and null when the sum exceeds the time from
+  the event's first start to its last end (overlapping rows, not an event).
+- `listed_games` — `{game: [category, …]}`: the other games with enough
+  evidence to get a page (`/game/<slug>/`) and a row in the site's table —
+  on a shipped roster under that name, a marathon finish, or finishes on
+  two different days — each with the categories listed for it (one the
+  tracker named, or one with finishes on two days). Names OCR made of a
+  single bad pass are left out here; their runs stay in `summaries` and
+  `other_events`.
+- `big20` — the race he prepared for: `race`, `date`, `url`, `over` (true
+  once today is past `date`: then everything in the block is as of race
+  day, and rows filed after it are left out), `games[]`
   in race order (`n`, `goal`, practice `attempts`/`finished`/`best_ms`, the
-  Arcathlon `marathon_ms`, `run_ms`/`run_count` from his full runs, and
+  Arcathlon `marathon_ms` — a time filed by a marathon's board import, never
+  his own run of the game under another category — `run_ms`/`run_count` from his full runs, and
   `all_attempts`/`all_finished`/`all_best_ms` over practice and the full
   runs as one pool; each entry of `runs[]` carries `run: true` when it is
   the game's segment inside a full run), and

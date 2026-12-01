@@ -154,6 +154,15 @@ mv "$tmp" site/data.json
 mv "$out" site/index.html
 echo "wrote site/index.html ($(wc -c < site/index.html) bytes)"
 
+# ---- the generated pages start from nothing
+# Every directory below is rebuilt whole from the report on each build, so it
+# is emptied first: a game renamed in the database (rename.sql folds 50
+# damaged spellings into their real names) or no longer listed would
+# otherwise leave its old page behind, and deploy-site.sh would keep
+# uploading it. Nothing else lives in these directories; site/static/ and
+# site/api/ are not touched.
+rm -rf site/arcathlon site/rando site/game site/big20
+
 # ---- a page per Arcathlon (site/event.html)
 # Two shapes, one template. A NUMBERED event ran three or four times with the
 # same ten games, so its page lays the cycles side by side — the repetition is
@@ -181,6 +190,9 @@ render_event() {          # $1 = dir under site/, $2 = title, $3 = json, $4 = te
 }
 
 events=0
+# The full-run pages this build renders under /big20/runs/ (further down,
+# from this same list): a game page links a run only when its page exists.
+run_pages_json=$(jq -c -f scripts/big20-run-slugs.jq site/api/v1/report.json)
 # The numbered events, grouped across their cycles, newest cycle first.
 while read -r n; do
   [ -n "$n" ] || continue
@@ -214,13 +226,17 @@ done < <(jq -r '.other_events[] | select(.randomized) | .day' site/api/v1/report
 # "SMB3 (Warpless)" is smb3-warpless. site/template.html builds the same slug
 # in JS to link here, so the two expressions must stay in step; the test
 # `game_slugs_match_the_page_builder` in src/report.rs pins the rule.
+# Only the games the report lists (`listed_games`: on a roster, a marathon
+# finish, or finishes on two days) get a page; a name OCR made of one bad
+# pass gets none, and the index links only to listed games.
 while IFS= read -r game; do
   [ -n "$game" ] || continue
   slug=$(printf '%s' "$game" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\+/-/g; s/^-//; s/-$//')
   [ -n "$slug" ] || continue
   slice=$(mktemp)
-  jq -c --arg g "$game" \
+  jq -c --arg g "$game" --argjson pages "$run_pages_json" \
     '{kind: "game", title: $g, day_offset_minutes: .day_offset_minutes,
+      run_pages: [$pages[].slug],
       race: ((.big20 // {}) as $b | (($b.games // []) | map(select(.game == $g)) | .[0]) as $r
              | if $r then {name: $b.race, n: $r.n, goal: $r.goal, of: ($b.games | length),
                                 date: $b.date, marathon_ms: $r.marathon_ms, marathon_at_ms: $r.marathon_at_ms}
@@ -242,23 +258,27 @@ while IFS= read -r game; do
   render_event "game/$slug" "$game" "$slice"
   rm -f "$slice"
   events=$((events + 1))
-done < <(jq -r '[.other_events[].games[].game] | unique | .[]' site/api/v1/report.json)
+done < <(jq -r 'if .listed_games then (.listed_games | keys) else ([.other_events[].games[].game] | unique) end | .[]' site/api/v1/report.json)
 
 echo "wrote $events page(s) under site/arcathlon/, site/rando/ and site/game/"
 
-# ---- preparation for the Big 20 race (site/big20.html)
+# ---- the Big 20 race (site/big20.html)
 # One page, always built, even with nothing recorded: it is a list of twenty
 # and the empty rows are what a prep page is for. The report's `big20` block
-# is null only when the build ships no race roster at all.
+# is null only when the build ships no race roster at all. Once the race's
+# date has passed (`over`) it is the race's results page, not a prep page:
+# titled by the race alone, the result first, the practice that led to it
+# after, and nothing filed after race day (report.rs cuts it).
 if [ "$(jq -r '.big20 // "null"' site/api/v1/report.json)" != "null" ]; then
   slice=$(mktemp)
-  jq -c '{title: ("Big 20 " + .big20.race + " · prep"),
+  jq -c '{title: ("Big 20 " + .big20.race + (if .big20.over then "" else " · prep" end)),
+          over: (.big20.over // false),
           day_offset_minutes: .day_offset_minutes,
           date: .big20.date, url: .big20.url, games: .big20.games,
           live: (.big20.live // null),
           run_throughs: (.big20.run_throughs // [])}' \
      site/api/v1/report.json > "$slice"
-  render_event "big20" "Big 20 prep" "$slice" site/big20.html
+  render_event "big20" "$(jq -r 'if .big20.over then "Big 20 " + .big20.race else "Big 20 prep" end' site/api/v1/report.json)" "$slice" site/big20.html
   rm -f "$slice"
   echo "wrote site/big20/index.html"
   # His full runs of the race, one column each (site/big20-runs.html).
@@ -271,8 +291,9 @@ if [ "$(jq -r '.big20 // "null"' site/api/v1/report.json)" != "null" ]; then
   rm -f "$slice"
   echo "wrote site/big20/runs/index.html"
   # One page per full run (site/big20-run.html) at /big20/runs/<day>/, with
-  # "-2" for a second run on the same day: the same rule the pages' links
-  # use (runSlug in site/big20.html, big20-runs.html and big20-run.html).
+  # "-2" for a second run on the same day (scripts/big20-run-slugs.jq); the
+  # pages' links use the same rule (runSlug in site/big20.html,
+  # big20-runs.html and big20-run.html).
   run_pages=0
   while IFS='|' read -r slug started; do
     [ -n "$slug" ] || continue
@@ -284,8 +305,18 @@ if [ "$(jq -r '.big20 // "null"' site/api/v1/report.json)" != "null" ]; then
     render_event "big20/runs/$slug" "Big 20 full run" "$slice" site/big20-run.html
     rm -f "$slice"
     run_pages=$((run_pages + 1))
-  done < <(jq -r '[(.big20.run_throughs // [])[] | {day, started_at_ms}] | sort_by(.started_at_ms)
-                 | group_by(.day)[] | to_entries[]
-                 | (.value.day + (if .key > 0 then "-" + ((.key + 1) | tostring) else "" end)) + "|" + (.value.started_at_ms | tostring)' site/api/v1/report.json)
+  done < <(jq -r '.[] | .slug + "|" + (.started_at_ms | tostring)' <<<"$run_pages_json")
   echo "wrote $run_pages full-run page(s) under site/big20/runs/"
 fi
+
+# ---- the list of generated pages, for deploy-site.sh's orphan check
+# Written last and in one rename, while this build still holds the lock, so
+# it always names one complete build's pages: deploy-site.sh prunes the
+# bucket from this list and never from the directories above, which another
+# build empties and refills while a deploy is still running. A build that
+# fails before here leaves the previous list in place.
+pages_tmp=$(mktemp site/generated-pages.txt.XXXXXX)
+{ (cd site && find arcathlon rando game big20 -mindepth 2 -name index.html) 2>/dev/null || true; } \
+  | LC_ALL=C sort > "$pages_tmp"
+mv "$pages_tmp" site/generated-pages.txt
+echo "listed $(wc -l < site/generated-pages.txt) generated page(s) in site/generated-pages.txt"
