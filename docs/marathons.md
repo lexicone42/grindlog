@@ -22,32 +22,56 @@ recorded. `debug.board_log` is what to read when a game is missing — the
 board is cumulative, so an unreadable stretch delays a reading, it does not
 destroy it.
 
-**The first game is the one that rule can cost**, and the config's
-`board_probe_min_rows = 1` is there for it. The board has no row at all
-while the first game is played (the reader finds rows by their times; the
-probe reads "0 rows" under a title that is the ninth game's name) and one
-row from its finish to the second game's. Nothing holds the layout lock
-through that: the total reads as a timer from second 0 without ever winning
-it, and the board probe asked three rows of a pane before the board could
-(the rows are what tell several layouts apart, and this config has one).
-On the days the timer happened to lock in the pause after game 1 the board
-was read in time (5 s after it on 2924192300, 41 s on 2925989970); on
-2926878392 and 2927773950 it was first read 35 and 13 minutes after, well
-into game 2 or as it finished, and game 1 — its time on the board all that
-while, the total long past it — was a row finished before
-the bot looked: nine rows recorded of ten, and the audit, whose key never
-saw that row change either, said nothing. With one row asked, the board
-takes the lock on the second probe after the first row gains its time
-(20 s apart at `fps = 1`), the tracker is taken up on the passes that
-follow, and the first game is filed as "just finished" with the total still
-standing on it. The rule itself is untouched: a replay started mid-event,
-or a tracker rebuilt after a restart, still takes the rows it finds
-finished as finished before it looked. What this does not cover is a board
-that cannot be read at all for the minutes after game 1 ends and three
-minutes of game 2 (`JUST_NOW_MS`); the sign of a first game lost is a pass
-whose first recorded row has a segment shorter than its total.
-The field needs a binary that knows it (config parsing rejects unknown
-fields), so the script and the build it runs go out together.
+**The first game is the one that rule could cost**, and two things keep it.
+The board has no row at all while the first game is played (the reader
+finds rows by their times; the probe reads "0 rows" under a title that is
+the ninth game's name) and one row from its finish to the second game's.
+Nothing holds the layout lock through that: the total reads as a timer from
+second 0 without ever winning it, and the board probe asked three rows of a
+pane before the board could (the rows are what tell several layouts apart,
+and this config has one). On the days the timer happened to lock in the
+pause after game 1 the board was read in time (5 s after it on 2924192300,
+41 s on 2925989970); on 2926878392 and 2927773950 it was first read 35 and
+13 minutes after, and game 1 — its time on the board all that while, the
+total long past it — was a row finished before the bot looked: nine rows
+recorded of ten.
+
+- **The board is taken up on its first row**: the config's
+  `board_probe_min_rows = 1` (`[layout_search]`, default 3, which is what
+  live runs). The probe counts frames of the probing branch, and a paused
+  scene skips three in four of those, so "two probes running" is 40 s while
+  the total runs and up to 160 s while it stands; on those two days the
+  board now takes the lock 92 and 219 s after game 1 ends. That alone
+  filed both games, inside the tracker's three-minute "just finished"
+  window and not by much: the paused frame of 2926878392 read row 1 with
+  one of its two cells on every pass (a row that reads one time says
+  nothing), and the row was filed with the total 70 s past it.
+- **A session that watched the total from zero has watched every game
+  finish** (`Marathon::watched_from`). The rule is about a tracker that
+  comes to an event part-way, and a replay from second 0 does not: it reads
+  the total every second from 0:03 on, lock or no lock. The run loop tells
+  the tracker where the clock it follows began (`sanity::Monotone::since`:
+  its first reading, or the first of the readings that last replaced what
+  was held), and where that is within a minute of zero, the tracker is the
+  first this broadcast has had for the event (not one rebuilt over rows
+  already filed, nor carried across a restart), no roster of the entry is
+  an ordered one, and no row on the pass stands ahead of the total (a
+  comparison board shows itself by the rows he has not reached), a row
+  carrying its time at first sight is judged as a completion instead of
+  taken for a baseline. The row above vouches for it once filed; the first
+  row has only its own two columns, which must settle on the same time
+  (its segment is its cumulative). The log says `carrying 40:06 when first
+  read, the total at 48:49; this session has watched the total since 0:00`,
+  and the run is dated back by as far as the total has run past the row.
+  Replayed over the old, late board logs of those two days
+  (`audit-arcathlon.sh`), this alone files both first games and moves no
+  other row of the 47 captures.
+
+Started mid-event (`ARCA_START` past the first finish), the clock begins
+where the replay does and the rows already on the board are finished before
+it looked, as before. The `board_probe_min_rows` field needs a binary that
+knows it (config parsing rejects unknown fields), so the script and the
+build it runs go out together.
 
 `scripts/import-arcathlon.sh` lands those games in the live database, and it
 is **not** `import-vod.sh`: that one replaces a broadcast *day*, which is

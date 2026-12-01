@@ -798,6 +798,7 @@ row's own name as the board prints it otherwise (`Astyanax`, `SMB3
 (`Arcathlon`), and its `category` field then describes the board rather than
 the runs; `final_time_ms` is the row's segment time; `last_timer_ms` is the
 marathon total the row ended at; `ended_at_ms` is the pane pass that saw it
+(for a row first read late, that less what the total has run past it)
 and `started_at_ms` that minus the segment. The session is tagged with the
 event and its number when the title prints one (`Arcathlon #6`). While such
 a board is on screen nothing else is recorded from the timer, and a
@@ -822,7 +823,10 @@ difference when the column will not agree (the log says so). A completion is
 recorded once and only once: within a session by its slot, and across a
 restart mid-event by reconciling `last_timer_ms` against the database. Games
 finished before the bot first read the board are not recorded — nothing says
-when they happened — so a marathon has to be watched from its start. Replay
+when they happened — so a marathon has to be watched from its start; a
+session that HAS watched its total run from zero files the rows it first
+reads late, since nothing on its board was finished before it looked
+([marathons](marathons.md), *The first game*). Replay
 one with `scripts/replay-arcathlon.sh <vod_id>`.
 
 **One canonical name per game (`roster`).** `runs.game` groups by exact

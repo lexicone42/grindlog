@@ -125,10 +125,13 @@ Three rules that must not be got wrong:
 
 - `scripts/replay-arcathlon.sh <vod_id>` starts at **second 0**. A row
   already carrying its time when the board first appears was finished
-  before the bot looked, and is not recorded. Its baked config sets
-  `[layout_search] board_probe_min_rows = 1` so the board is taken up on
-  its first row and game 1 is not lost to that rule; the default (3) is
-  what live runs, and `live.toml` does not set it.
+  before the bot looked, and is not recorded. Game 1 is not lost to that
+  rule in a replay from second 0: its baked config sets `[layout_search]
+  board_probe_min_rows = 1` so the board is taken up on its first row (the
+  default, 3, is what live runs, and `live.toml` does not set it), and a
+  session whose clock has run from zero files the rows it first reads late
+  (`Marathon::watched_from`; docs/marathons.md). Started later, the rule
+  holds as it did.
 - Land them with `scripts/import-arcathlon.sh`, **never `import-vod.sh`** —
   that one replaces a broadcast *day*, and he runs Ninja Gaiden in the
   morning and a marathon in the afternoon of the same one. Rehearse with
