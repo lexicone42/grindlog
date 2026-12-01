@@ -1,7 +1,7 @@
-# Live shadow-mode config: watches twitch.tv/arcus, logs into the shared
+# The live config: watches twitch.tv/arcus, logs into the shared
 # ninja-gaiden.db. Polls while he's offline (cadence under [stream]) and
-# starts capturing automatically when he goes live with "ninja gaiden" in
-# the title.
+# starts capturing automatically when he goes live, whatever the title (no
+# title_filter, below), filing every game it can name (follow_title = "any").
 #
 #   RUST_LOG=info ./target/release/ngtwitchtimer --config live.toml run
 #
@@ -274,8 +274,14 @@ attempts_counter = { crop_x = 545, crop_y = 448, crop_w = 90, crop_h = 50 }
 # His marathon days: the pane's title reads "Randomized Arcathlon",
 # "Arcathlon #6" and, when OCR damages it, "Randomized Areathion" or
 # "Arcathton £4". Both words are listed because the second falls under the
-# confidence gate on the 1080p board and only "Randomized" is read. In
-# shadow mode this only decides what the log calls the board.
+# confidence gate on the 1080p board and only "Randomized" is read. With
+# follow_title set to "any" this runs-mode entry is not a shadow: a run on a
+# board whose title matches is filed as game "Arcathlon", category "10 games"
+# (board::runs_alias_for), and a title naming it is never taken for a game
+# of its own. Since 2026-11-09 that has filed one "Arcathlon / 10 games" row
+# per cumulative split of the marathon total, not a row per game (352 on
+# 11-23); the per-game rows come from scripts/replay-arcathlon.sh and
+# import-arcathlon.sh (docs/marathons.md).
 [[games]]
 name = "Arcathlon"
 category = "10 games"

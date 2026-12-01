@@ -1,31 +1,37 @@
 # Big 20 practice days
 
-The streamer is preparing for **the Big 20** — twenty NES games raced back
-to back, somebody else's event with a published list
-([race #23](https://thebig20nes.com/race-23/), 2026-10-10). Preparation is
-weeks of grinding those twenty one at a time.
+The streamer prepared for **the Big 20** — twenty NES games raced back to
+back, somebody else's event with a published list
+([race #23](https://thebig20nes.com/race-23/)) — and ran it on 2026-10-10.
+The race is on its own page, `/big20/runs/2026-10-10/` (labelled "the race";
+see *The race itself* below), beside the full practice runs. Preparation was
+weeks of grinding those twenty one at a time, and the tooling below is what
+recorded it; it stays for the practice days still being replayed and for a
+next race, should there be one.
 
 It is not a marathon day and shares nothing with one. A marathon puts ten
 games on one board and is tracked by which rows have completed
 ([marathons.md](marathons.md)); a practice day is his **ordinary LiveSplit
 pane** — one game, six-ish rows, a timer that resets — pointed at a
 different game. So it needs no special scene, no board mode and no separate
-layout: it needs the live config, and `follow_title = "track"`.
+layout: it needs the live config, and `follow_title = "track"` or `"any"`
+(the deployment has run `"any"` since the week after the race).
 
 ## What records them
 
-`game.follow_title = "track"` (see [detection.md](detection.md), *Recording
-the other game*). A board the identity gate convicts **and** whose header
+`game.follow_title = "track"`, or `"any"`, which is `track` and more (see
+[detection.md](detection.md), *Recording the other game* and *Recording any
+titled game*). A board the identity gate convicts **and** whose header
 names a game on a shipped roster has its runs recorded, under that game and
 the category the roster gives — `assets/big20-roster.toml` says
 `category = "Big 20 #23"`. A board that convicts without naming still
 records nothing.
 
 The gate is active whatever `follow_title` says. So a pass over a practice
-day WITHOUT `track` records nothing on it rather than recording it wrong,
-which is why `scripts/backfill-vods.sh` — the Ninja Gaiden backfill, which
-does not set it — is the wrong tool for these days and cannot damage them
-either.
+day with neither `track` nor `any` records nothing on it rather than
+recording it wrong, which is why `scripts/backfill-vods.sh` — the Ninja
+Gaiden backfill, which does not set it — is the wrong tool for these days
+and cannot damage them either.
 
 ## Backfilling a past practice day
 
@@ -37,9 +43,9 @@ reasons.
 own config: it takes `live.toml` and overrides only the stream, the database
 and the observation log, because a practice board is his normal pane and a
 second copy of those layouts here would drift from the deployment silently.
-It refuses to run if the config it was handed does not set
-`follow_title = "track"`, and refuses if the database path still points at
-the live database after the substitution.
+It refuses to run if the config it was handed sets neither
+`follow_title = "track"` nor `"any"`, and refuses if the database path
+still points at the live database after the substitution.
 
 `scripts/after-broadcast.sh --rollout` does the evening's sequence unattended: it
 waits for the live session to close and for Twitch to finish the VOD, rolls

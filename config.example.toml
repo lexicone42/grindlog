@@ -279,7 +279,8 @@ category = "Any%"
                                 #   acts on it, so it pairs with
                                 #   require_title_match: watch every board the
                                 #   broadcast shows, record only this game's.
-                                #   "track": as "log", and additionally RECORD
+                                #   "track": no snapshot lines (those are "log"'s
+                                #   alone); instead it RECORDS
                                 #   the runs of a board that names a game the
                                 #   rosters below know — under that game and
                                 #   `other_category`, resolved when each run

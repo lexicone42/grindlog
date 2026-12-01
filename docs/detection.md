@@ -235,7 +235,10 @@ title reads as, letter damage allowed (`name = "Arcathlon"`, `match =
 the event, since one of them can fall under the confidence gate), else the
 title itself with the subtitle as category.
 In shadow mode nothing acts on it: runs, splits and counters are recorded as
-before. The page's copy of the report drops the `title` events
+before. That is `"log"` alone: under `"track"` and `"any"` the same reading
+names the game a convicted board's runs are filed under (*Recording the
+other game* and *Recording any titled game*, below), and those modes write
+no snapshot lines. The page's copy of the report drops the `title` events
 (`build-site.sh`) and keeps these. `debug.board_log` writes the board itself,
 one JSON line per pane pass, which is what explains after the fact what the
 reader saw on a board that went unreadable for a while.
