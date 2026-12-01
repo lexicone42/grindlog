@@ -693,16 +693,21 @@ function renderUpdated() {
 (function seasonNav() {
   if (SEASONS.length < 2) return;
   const el = document.getElementById('seasons');
+  // A season is named by its dates alone: first run to last, the open one
+  // to "now". The year only where the seasons do not share one.
+  const yr = ms => new Date(ms + TZ).getUTCFullYear();
+  const years = new Set(SEASONS.filter(s => s.first_run_ms != null)
+    .flatMap(s => [yr(s.first_run_ms), yr(s.last_run_ms)]));
+  const day = ms => years.size > 1 ? `${dshort(ms)}, ${yr(ms)}` : dshort(ms);
   const span = s => s.first_run_ms == null ? 'no runs yet'
-    : s.end_ms == null ? `since ${dshort(s.first_run_ms)}`
-    : `${dshort(s.first_run_ms)} to ${dshort(s.last_run_ms)}`;
+    : `${day(s.first_run_ms)} – ${s.end_ms == null ? 'now' : day(s.last_run_ms)}`;
   const link = (href, text, on) => `<a href="${href}"${on ? ' aria-current="true"' : ''}>${text}</a>`;
   const last = SEASONS.length - 1;
   el.innerHTML = '<span>Records, the finish chart and golds are of</span>' +
     SEASONS.map((s, i) => [s, i]).reverse().map(([s, i]) =>
       link(i === last ? '?' : `?season=${i + 1}`,
-        `${i === last ? 'this season' : `season ${i + 1}`} · ${span(s)}`, VIEW === s)).join('') +
-    link('?season=all', 'every season', VIEW_ALL);
+        span(s), VIEW === s)).join('') +
+    link('?season=all', 'all', VIEW_ALL);
   el.hidden = false;
 })();
 
