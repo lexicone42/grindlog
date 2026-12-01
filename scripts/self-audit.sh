@@ -12,9 +12,9 @@
 # audited; `replay-big20.sh` replays it on target/release with live.toml into
 # $SELF_AUDIT_OUT (default self-audit/) at nice 19, and every row of that
 # pass, the tracked game's included, is compared with what the live database
-# holds for the VOD: the rows of the import when the VOD was imported (a
-# session with source 'vod' and its vod_id), else the live bot's rows in the
-# VOD's span.
+# holds for the VOD: the live bot's rows in the VOD's span, and the rows of
+# its import when it was imported (a session with source 'vod' and its
+# vod_id; the imports are additive, so the site shows both).
 #
 # The report (one block per VOD, appended to logs/self-audit.log, and printed
 # too when stdout is a terminal or a pipe, so cron's redirect to a file does
@@ -144,31 +144,41 @@ touch "$out/known-names.txt"
   echo "$tracked"; } | sort -u > "$known"
 unknown() { grep -qxF -- "$1" "$known" && echo "" || echo " UNNAMED"; }
 
-# What the replay is held against: an imported pass of this VOD when there
-# is one (its rows are what the site shows, and the live rows of its span
-# were replaced or are duplicates), else the live bot's rows in the span.
+# What the replay is held against: the live bot's rows in the VOD's span,
+# plus the rows of an import of this VOD when there is one. The imports are
+# additive: import-big20.sh lands only the rows live lacked (with
+# --replace-live it replaces live's practice rows, but never a row of the
+# tracked game) and import-arcathlon.sh only the marathon, so on an imported
+# day the site shows the union, and the import alone made every row live
+# already had read as missed (37 and 33 REPLAY-ONLY on 2026-10-06 and 10-07,
+# against 4 and 1 with the union).
+rows="ss.source='hls' AND r.started_at_ms < $hi AND r.ended_at_ms > $lo"; against="live"
 imported=$(q "$live" "SELECT COALESCE(group_concat(id),'') FROM sessions WHERE source='vod' AND vod_id='$(sqlq "$id")'")
 if [ -n "$imported" ]; then
-  rows="ss.id IN ($imported)"; against="the import (session $imported)"
-else
-  rows="ss.source='hls' AND r.started_at_ms < $hi AND r.ended_at_ms > $lo"; against="live"
+  rows="(ss.id IN ($imported) OR ($rows))"; against="live and the import (session $imported)"
 fi
+# Two rows are counterparts when they are of the same game and category and
+# start within thirty seconds or end on the same finish.
+match() { # <game> <category> <ls_attempt or empty> <final ms> <start ms>
+  local t="(ABS(started_at_ms - $5) < 30000 OR (outcome='finished' AND final_time_ms=$4 AND ABS(started_at_ms-$5) < 3600000))"
+  printf "game='%s' AND category='%s' AND %s" "$(sqlq "$1")" "$(sqlq "$2")" "$t"
+}
 
 rep=$work/rep
 {
   echo "=== self-audit $id ($(date -Is)): $(q "$db" "SELECT COUNT(*) FROM runs") replay row(s), $(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows") row(s) from $against"
   # Replay rows: counterpart in live, or REPLAY-ONLY; a minted name is MINTED.
-  while IFS='|' read -r rid game cat outcome fin s e; do
+  while IFS='|' read -r rid game cat outcome fin s e att; do
     u=$(unknown "$game")
     [ -n "$u" ] && echo "MINTED      $game [$cat] $outcome $(date -u -d @$((s/1000)) +%H:%M:%S)"
-    n=$(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE ($rows) AND r.game='$(sqlq "$game")' AND r.category='$(sqlq "$cat")' AND (ABS(r.started_at_ms - $s) < 30000 OR (r.outcome='finished' AND r.final_time_ms=$fin AND ABS(r.started_at_ms-$s) < 3600000))")
+    n=$(q "$live" "SELECT COUNT(*) FROM (SELECT r.* FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows) WHERE $(match "$game" "$cat" "$att" "$fin" "$s")")
     [ "$n" = 0 ] && [ -z "$u" ] && echo "REPLAY-ONLY $game [$cat] $outcome $((fin/1000))s $(date -u -d @$((s/1000)) +%H:%M:%S)  (live missed it)"
-  done < <(q "$db" "SELECT id, game, category, outcome, COALESCE(final_time_ms,0), started_at_ms, ended_at_ms FROM runs ORDER BY started_at_ms")
+  done < <(q "$db" "SELECT id, game, category, outcome, COALESCE(final_time_ms,0), started_at_ms, ended_at_ms, COALESCE(ls_attempt,'') FROM runs ORDER BY started_at_ms")
   # Live rows: counterpart in the replay, or LIVE-ONLY (UNNAMED when minted).
-  while IFS='|' read -r lid game cat outcome fin s e; do
-    n=$(q "$db" "SELECT COUNT(*) FROM runs WHERE game='$(sqlq "$game")' AND category='$(sqlq "$cat")' AND (ABS(started_at_ms - $s) < 30000 OR (outcome='finished' AND final_time_ms=$fin AND ABS(started_at_ms-$s) < 3600000))")
+  while IFS='|' read -r lid game cat outcome fin s e att; do
+    n=$(q "$db" "SELECT COUNT(*) FROM runs WHERE $(match "$game" "$cat" "$att" "$fin" "$s")")
     [ "$n" = 0 ] && echo "LIVE-ONLY   id $lid $game [$cat] $outcome $((fin/1000))s $(date -u -d @$((s/1000)) +%H:%M:%S)$(unknown "$game")"
-  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows ORDER BY r.started_at_ms")
+  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms, COALESCE(r.ls_attempt,'') FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows ORDER BY r.started_at_ms")
   true # a loop ends on a failed test when its last row matched; not an error
 } > "$rep"
 lonly=$(grep -c '^LIVE-ONLY ' "$rep" || true)

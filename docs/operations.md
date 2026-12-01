@@ -150,11 +150,14 @@ VOD that is over and not yet audited, replays it on `target/release` with
 `live.toml` into `self-audit/` (`replay-big20.sh`, at nice 19: the replay of
 an eight-hour day runs past 10:00, when the next broadcast starts on the same
 cores), and compares every row of the pass, the tracked game's included,
-with what the live database holds for that VOD: the rows of its import when
-it was imported (a `vod` session with its id; the live rows of the span were
-replaced by it or duplicate it, and against them every replay row read as
-missed: 25, 25 and 54 on 2026-10-19..21), else the live bot's rows in the
-VOD's span. A VOD still on air (`list-vods.sh --live`, or the bot's open
+with what the live database holds for that VOD: the live bot's rows in the
+VOD's span, together with the rows of its import when it was imported (a
+`vod` session with its id). The imports are additive — `import-big20.sh`
+lands only the rows live lacked and never a row of the tracked game,
+`import-arcathlon.sh` only the marathon — so the site shows the union, and
+held against the import alone every row live already had read as missed
+(37 and 33 `REPLAY-ONLY` on 2026-10-06 and 10-07, against 4 and 1 with the
+union). A VOD still on air (`list-vods.sh --live`, or the bot's open
 session) and an empty 0.0 h listing are skipped; when nothing is left the
 line says how many VODs are listed and that all are done. The report goes
 to `logs/self-audit.log` (printed as well to a terminal or a pipe, not to
@@ -168,7 +171,7 @@ cron's file), one block per VOD:
 - `MINTED` — a replay row under a name nothing knows: the replay's own
   mistake, and the reason an import is refused;
 - and last a one-line count, `self-audit <vod>: LIVE-ONLY n (UNNAMED m)
-  REPLAY-ONLY n  MINTED n  against live|the import`. When the three add up
+  REPLAY-ONLY n  MINTED n  against live [and the import]`. When the three add up
   to `SELF_AUDIT_ALERT` (default 50) or more, the line and the head of the
   block go out through `scripts/notify.sh`. Over the 39 blocks of
   2026-10-22..11-29 the total had a median of about 25 and passed 50 on 11
