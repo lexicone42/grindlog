@@ -23,7 +23,7 @@ have bitten before.
 | `scripts/deploy-site.sh --infra` | also updates the CloudFormation stack from `infra/site-stack.yml` (parameters reused). The stack holds the bucket, the certificate, the DNS alias and the distribution, whose viewer-request function serves `<dir>/index.html` for a directory URL with or without its slash (`/big20`, `/big20/`), so a shared address works without the file name |
 | `scripts/identity-report.sh` | what the identity gate decided, session by session, from the health events |
 | `scripts/import-when-done.sh <vod_id>...` | detached: import each VOD as its chain finishes and redeploy the site. A VOD the import gate refuses is left unmarked and reported; it is retried only when its database changes, and the final line names the refused ids (exit 3) |
-| `scripts/list-vods.sh <channel> [--game <substring>]` | list a channel's archived VODs newest first (`id  date  hours  title`) from Twitch's GraphQL endpoint with `curl` + `jq`, so a backfill can be assembled without guessing ids; `--game` filters titles case-insensitively; falls back to `yt-dlp` (no dates) when GraphQL declines. `TWITCH_CLIENT_ID` overrides the web client-id |
+| `scripts/list-vods.sh <channel> [--game <substring>]` / `list-vods.sh <channel> --live` | list a channel's archived VODs newest first (`id  date  hours  title`) from Twitch's GraphQL endpoint with `curl` + `jq`, so a backfill can be assembled without guessing ids; `--game` filters titles case-insensitively; falls back to `yt-dlp` (no dates) when GraphQL declines. `TWITCH_CLIENT_ID` overrides the web client-id; `--live` prints only the id of the VOD being recorded right now (nothing when offline), which the self-audit and the archiver skip |
 | `scripts/rebackfill.sh [--chains N] [--label L] [--dry-run] <vod_id>...` | re-run VODs safely: archives their earlier passes to `backfill-db/rerun-<stamp>/` and `backfill-logs/rerun-<stamp>/`, strips the ids from `backfill-db/imported.txt`, then launches N detached `backfill-vods.sh` chains and one `import-when-done.sh` over the ids. Refuses ids a running chain or worker is already processing |
 | `scripts/merge-backfill.sh [--swap]` | full chronological rebuild into `ninja-gaiden-merged.db` from every completed VOD database, plus live-tracked sessions on days no VOD covers (settings copied from the live db, run numbers filled); `--swap` moves it into place and keeps the old database as `ninja-gaiden-pre-merge-<timestamp>.db` (stop the bot before `--swap`) |
 | `scripts/fill-run-numbers.sh [db]` | clear a LiveSplit run number that falls outside its two agreeing neighbours (a misread), then infer missing numbers where the arithmetic between known neighbours is unambiguous; safe to run while the bot is writing the database; reports `outliers_cleared`, `filled`, `coverage` |
@@ -31,7 +31,7 @@ have bitten before.
 | `scripts/backup-db.sh [db]` | nightly snapshot of the live database through sqlite's online `.backup` (safe while the bot writes), gzipped into `backups/`, 30 days kept; with `NG_BACKUP_S3=s3://bucket/prefix` also copied there (the public site bucket is refused) |
 | `scripts/healthcheck.sh [-v]` | dead-man check for a ten-minute cron: the tmux supervisor exists with `run-live.sh` alive in it, exactly one live bot process, the clock within a minute of the site's server (a reboot without a time daemon; deploys then fail to sign), no crash loop (at most 3 starts in 30 minutes), the observation log still grows while a live session is open, an offline poll within 35 minutes inside `active_hours`, over 5 GB of disk, the database readable, and the last deploy (`logs/deploy.log`, entries start with `=== <time> deploy start`) reached its `live:` line and printed no `!!!` line (the per-day feed not built) when it started within the last 20 minutes. Each failing signal alerts once an hour and once more as an all-clear on recovery (state in `logs/health-state/`, record in `logs/health.log`); `-v` prints every signal. Always exits 0 | Since 2026-09-17 it also reads the deploy's failure text (a deploy that dies in seconds leaves neither `!!!` nor `live:`), counts board-tracker rebuilds in the last hour (three is churn), flags a marathon in force with no completion for an hour, raises `tracker-unvouched` for a row the board shows finished that nothing has vouched for in ten minutes (the tracker's "nothing vouches for it" line with no "filed after" since) and `tracker-total` when the marathon total has been refused as beyond the board on five passes (the timer misread); since 2026-09-24 `tracker-runner` when the runner's row on an ordered board (the tracker's `runner on row N` line) has not moved in 45 minutes with the run in force, and `tracker-echo` when two or more of the day's board rows carry the previous run's time to the second (the tracker's own `is the previous run's time to the second` warning, one row at a time); it also fetches the public page while a session is open to catch one over 30 minutes old — the page's address is the last `live:` line a deploy wrote.
 | `scripts/daily-summary.sh [YYYY-MM-DD]` | one plain-text block for a day (default today): attempts, finishes and the best time with its LiveSplit run number, resets by act, coverage against his own counter span, sessions with capture health, glyph reader totals, a race board's run-through (games recorded against the roster, SHORT when the tracker refused any, ECHO when a row repeats the previous run's time; on a board day with no Ninja Gaiden attempt it is the headline and the notification's subject), VOD imports that landed and the day's healthcheck alerts; cron runs it at 23:58 |
-| `scripts/notify.sh <subject>` (body on stdin) | delivery for the two monitoring scripts: `NG_ALERT_URL` posts ntfy-style (a URL containing `discord` gets a JSON `content` body), else `NG_ALERT_MAIL` goes through `mail`, else the message is appended to `logs/health.log`. Set the variables at the top of your own crontab, not in the tracked example |
+| `scripts/notify.sh <subject>` (body on stdin) | delivery for the monitoring scripts (`healthcheck.sh`, `daily-summary.sh`, and `self-audit.sh` over its threshold): `NG_ALERT_URL` posts ntfy-style (a URL containing `discord` gets a JSON `content` body), else `NG_ALERT_MAIL` goes through `mail`, else the message is appended to `logs/health.log`. Set the variables at the top of your own crontab, not in the tracked example |
 | `scripts/crontab.example` / `install-cron.sh [--show]` | the reference deployment's schedule: a `@reboot` line that restarts the supervisor in tmux, the two site deploys, the backup, the ten-minute healthcheck and the daily summary. The installer replaces the grindlog lines in the user's crontab with the example's and leaves everything else alone |
 | `scripts/make-test-video.sh` | synthetic timer video for end-to-end tests |
 | `infra/site-stack.yml` | CloudFormation for the site (S3 + CloudFront + certificate + Route53 alias); pass your own `HostedZoneId` |
@@ -146,18 +146,46 @@ read, a header read in pieces until the roster or the vote caught up — and
 every fix was proven by replaying the day on the fixed build. The cron line
 runs that replay by itself: `scripts/self-audit.sh` takes the newest archived
 VOD that is over and not yet audited, replays it on `target/release` with
-`live.toml` into `self-audit/` (`replay-big20.sh`), and compares the pass's
-practice rows with the live database's for the VOD's span. The report goes
-to `logs/self-audit.log`, one block per VOD:
+`live.toml` into `self-audit/` (`replay-big20.sh`, at nice 19: the replay of
+an eight-hour day runs past 10:00, when the next broadcast starts on the same
+cores), and compares every row of the pass, the tracked game's included,
+with what the live database holds for that VOD: the rows of its import when
+it was imported (a `vod` session with its id; the live rows of the span were
+replaced by it or duplicate it, and against them every replay row read as
+missed: 25, 25 and 54 on 2026-10-19..21), else the live bot's rows in the
+VOD's span. A VOD still on air (`list-vods.sh --live`, or the bot's open
+session) and an empty 0.0 h listing are skipped; when nothing is left the
+line says how many VODs are listed and that all are done. The report goes
+to `logs/self-audit.log` (printed as well to a terminal or a pipe, not to
+cron's file), one block per VOD:
 
 - `REPLAY-ONLY` — a run the live bot missed;
 - `LIVE-ONLY` — a live row the replay has no counterpart for (the same game
   and category, starting within thirty seconds of each other, or the same
-  finish), flagged `UNNAMED` when no roster, no earlier day of the database
-  and not the tracked game knows the name — what a minted spelling looks
-  like (`MONSIer rary [Any%]`);
+  finish), flagged `UNNAMED` when the name is not known (below) — what a
+  minted spelling looks like (`MONSIer rary [Any%]`);
 - `MINTED` — a replay row under a name nothing knows: the replay's own
-  mistake, and the reason an import is refused.
+  mistake, and the reason an import is refused;
+- and last a one-line count, `self-audit <vod>: LIVE-ONLY n (UNNAMED m)
+  REPLAY-ONLY n  MINTED n  against live|the import`. When the three add up
+  to `SELF_AUDIT_ALERT` (default 50) or more, the line and the head of the
+  block go out through `scripts/notify.sh`. Over the 39 blocks of
+  2026-10-22..11-29 the total had a median of about 25 and passed 50 on 11
+  days.
+
+A name is known when a shipped roster lists it, it is the tracked game or a
+`[[games]]` entry of `live.toml`, it is vouched for in
+`scripts/self-audit-names.txt` (tracked) or `self-audit/known-names.txt`
+(this box), or the live database held three rows of it before the VOD —
+unless an earlier audit flagged it (`self-audit/flagged-names.txt`, seeded
+from the log the first time). The live bot mints the same spellings day
+after day, so without that exception a misread vouched for itself from its
+third row: "Quest II" (for Gargoyle's Quest II) had three rows by
+2026-11-16 and the audit of that day called it known. A flagged name that
+turns out to be a real game goes in `self-audit-names.txt`.
+
+The matching uses absolute start times, so a day logged under a wrong clock
+(2026-11-18..11-25, when the box's clock ran 412 s slow) reads as LIVE-ONLY and REPLAY-ONLY pairs.
 
 `scripts/self-audit.sh <vod> --import` lands the pass with
 `import-big20.sh --replace-live --deploy`, only when the replay minted

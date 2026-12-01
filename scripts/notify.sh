@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deliver one plain-text message from the monitoring scripts (healthcheck.sh,
-# daily-summary.sh) wherever the environment says:
+# daily-summary.sh, self-audit.sh) wherever the environment says:
 #
 #   printf '%s\n' "$body" | scripts/notify.sh "<subject>"
 #

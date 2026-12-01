@@ -1,0 +1,11 @@
+# Game names the self-audit takes as known although no shipped roster lists
+# them (scripts/self-audit.sh): one per line, spelled exactly as the database
+# files them. An earlier audit flagged each of these as UNNAMED in its first
+# days; a flagged name stays unknown until it is vouched for here (tracked)
+# or in self-audit/known-names.txt (this box only), so add a game here once
+# you have checked that the spelling is a real game and not a misread.
+Crystalis
+Dragon Warrior II
+Fester s Quest
+Gargoyle s Quest II
+Kid Icarus
