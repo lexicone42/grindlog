@@ -81,8 +81,8 @@ scripts `curl`, `jq` and `flock`, and `deploy-site.sh` the AWS CLI.
   stored as `ls_season_best_at_ms`); and `report --json` carries `seasons`,
   one per season with its own record progression and golds. The page shows
   the season in force and links the earlier ones (`?season=1`,
-  `?season=all`); attempts, streaks, the death chart and the daily log
-  stay of every run. A new field: the binary ships first, the `live.toml`
+  `?season=all`), and the daily log lists that season's days; attempts,
+  streaks and the death chart stay of every run. A new field: the binary ships first, the `live.toml`
   line in a second pull request.
 - The binary re-execs itself once with `OMP_THREAD_LIMIT=1` when the variable
   is unset (libgomp reads it before `main`, so setting it later is too late):

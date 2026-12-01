@@ -475,8 +475,9 @@ const D = JSON.parse(document.getElementById('data').textContent);
 /* Seasons. He resets his splits file every few months, and the record to
    beat, the record progression and the golds start over with it. The page
    shows one season of those at a time, the season in force unless the
-   address says otherwise (?season=1, ?season=all); attempts, streaks, the
-   death chart and the daily log are of every run either way. */
+   address says otherwise (?season=1, ?season=all), and the daily log lists
+   that season's days; attempts, streaks and the death chart are of every
+   run either way. */
 const SEASONS = D.seasons || [];
 const seasonOf = ms => SEASONS.find(s =>
   (s.start_ms == null || ms >= s.start_ms) && (s.end_ms == null || ms < s.end_ms));
@@ -703,7 +704,7 @@ function renderUpdated() {
     : `${day(s.first_run_ms)} – ${s.end_ms == null ? 'now' : day(s.last_run_ms)}`;
   const link = (href, text, on) => `<a href="${href}"${on ? ' aria-current="true"' : ''}>${text}</a>`;
   const last = SEASONS.length - 1;
-  el.innerHTML = '<span>Records, the finish chart and golds are of</span>' +
+  el.innerHTML = '<span>Records, the finish chart, golds and the daily log are of</span>' +
     SEASONS.map((s, i) => [s, i]).reverse().map(([s, i]) =>
       link(i === last ? '?' : `?season=${i + 1}`,
         span(s), VIEW === s)).join('') +
@@ -945,9 +946,10 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   svg.addEventListener('pointerleave', () => tip.style.opacity = 0);
 })();
 
-/* the daily log: every run of every day, browsable and clickable */
+/* the daily log: every run of every day, browsable and clickable; with a
+   season on show, the days of that season */
 (function dailyLog() {
-  const all = D.runs || [];
+  const all = (D.runs || []).filter(r => !VIEW || seasonOf(r.started_at_ms) === VIEW);
   if (!all.length) return;
   document.getElementById('heartbeat-card').hidden = false;
   const depth = r => r.final_time_ms ?? r.last_timer_ms ?? 0;
