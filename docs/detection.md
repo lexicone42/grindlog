@@ -32,7 +32,18 @@ that did not parse → parsed to ms → state machine:
   other* mean the tracker's baseline is wrong, not the OCR. A value under
   `desync_restart_max_ms` (90 s) or under half the run's last good time is
   a missed reset-and-restart (close the old run, start a new one from the
-  reading); anything else is the stream's clock slipping (CDN rewind,
+  reading) — unless the timer could not have got there: a restart since the
+  last good reading cannot show more than the time passed since it (plus
+  the start offset and `advance_slack_ms`), and a chain that does is the
+  running timer with its leading digit outside the crop, refused for up to
+  three minutes (not, though, in the first three minutes of a run first
+  seen at ten or more — a bot restarted, a stream back or a clock resynced
+  mid-run — which may itself be standing on a digit too many; and after
+  them only a chain short of the clock by whole tens of minutes, since such
+  a run is as a rule an event's total on a pane with other timers a crop
+  can come to show) (2026-11-30: "0:16.6" for
+  10:16.6 seven seconds after the last good reading cut a 12:14.8 finish
+  into a reset at 10:16 and a phantom run); anything else is the stream's clock slipping (CDN rewind,
   dropout) and the same run continues re-anchored (`stream clock slipped`
   in the log).
 
@@ -88,7 +99,15 @@ glyph-shaped in it is not sent to tesseract at all (see *Reading the timer
 with templates*). On an unchanged frame the probe is skipped, at most three
 frames in a row and never during a run. A locked position that goes
 unreadable for `dark_frames_search` frames, parses under 40% of 60 read
-frames, or reads clipped ten times in a row starts the probe again, so a
+frames, or reads clipped ten times in a row starts the probe again (a
+read clipped at the left edge alone and within a second of the run's
+smoothed clock is not counted
+once the position has read 60 frames in a row clear of the edge since it
+was locked or last re-anchored and since the run's clock was last seeded,
+by a start or a resync: a glyph touching the edge lost nothing if the
+value is the one expected, and on 2026-11-30 ten such reads at 10:00 let
+go of a lock that was reading every frame right; at the right edge it is
+the fraction that goes, and "12:14" agrees with a clock at 12:14.8), so a
 scene switch or a few-pixel nudge is picked up and logged (`layout switched
 …` / `re-anchored: LiveSplit moved +18,+12 px`) rather than silently losing
 runs. The union of every rectangle (plus the drift margin) is the only crop

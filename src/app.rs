@@ -479,6 +479,21 @@ impl Ink {
             || self.right >= crop_w as i32 - 1
             || self.bottom >= crop_h as i32 - 2
     }
+
+    /// Clipped at the left edge and at no other: the one clipping a read
+    /// can survive whole. LiveSplit right-aligns the timer, so a glyph
+    /// gained on the left (9:59 becoming 10:00) grows into that edge, and
+    /// what is lost there is a leading digit or nothing: ten seconds at
+    /// the least, which the run's clock sees. Ink against the right edge
+    /// is the fraction going ("12:14" parses, and is within a second of
+    /// 12:14.8), and against the top or bottom the crop has slipped off
+    /// the row: neither is told apart from the truth by the value.
+    fn clipped_left_only(&self, crop_w: u32, crop_h: u32) -> bool {
+        self.left <= 1
+            && self.top > 1
+            && self.right < crop_w as i32 - 1
+            && self.bottom < crop_h as i32 - 2
+    }
 }
 
 #[cfg(test)]
@@ -2089,6 +2104,12 @@ const HELD_CLOSE_WINDOW_MS: i64 = 5 * 60 * 1000;
 /// as it came.
 const HELD_CLOSE_MS: i64 = 90 * 1000;
 
+/// How near the run's smoothed clock a clipped timer read has to be for the
+/// lock to take it as the timer read whole (`LockState::timer_clipped`). A
+/// digit lost to the crop edge moves the value by ten seconds at the least;
+/// the clock follows accepted readings to within a frame.
+const CLIPPED_AGREES_MS: i64 = 1_000;
+
 /// How long a pane named by anything stays known to the judge: the vote's
 /// memory. Double Dragon II's header reads in pieces for stretches longer
 /// than five minutes, and the judge let the right layout go in the middle
@@ -3645,6 +3666,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                         }
                     }
                 };
+                // Where the run's clock puts the timer on this frame (`t` is
+                // the text inside the match).
+                let clock_now = tracker.smoothed_now(t);
                 match ocr_result {
                     Ok((t, bbox)) => {
                         let mut bbox = bbox;
@@ -3710,8 +3734,24 @@ pub async fn run(cfg: Config) -> Result<()> {
                             ink = ext.map(|e| (e.right, e.cy()));
                         }
                         // Digits against the crop edge: the position is wrong
-                        // even if the text parsed. Count it against the lock.
-                        lock.timer_clipped(legible && ext.is_some_and(|e| e.clipped(r.2, r.3)));
+                        // even if the text parsed. Count it against the lock —
+                        // unless the value is the one the run's clock expects
+                        // and the position has proved itself, which the lock
+                        // decides (`LockState::timer_clipped`): a digit cut
+                        // off by the edge is a different number, and this is
+                        // not one. Only at the left edge, though, where what
+                        // the edge takes is a leading digit: at the right
+                        // it takes the fraction, and "12:14" for 12:14.8
+                        // agrees with any clock (`Ink::clipped_left_only`).
+                        let agrees = ext.is_some_and(|e| e.clipped_left_only(r.2, r.3))
+                            && parse_timer_text(&text)
+                                .zip(clock_now)
+                                .is_some_and(|(v, s)| (v - s).abs() <= CLIPPED_AGREES_MS);
+                        lock.timer_clipped(
+                            legible,
+                            ext.is_some_and(|e| e.clipped(r.2, r.3)),
+                            agrees,
+                        );
                         // No automatic enlargement of the crop around tall
                         // digits: a taller crop takes in the row of text
                         // under the timer, and tesseract then drops the small
@@ -4559,6 +4599,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                     nr.timer = tr;
                                 }
                                 anchors[active_layout] = Some(anchor_of(nr.timer));
+                                lock.unproved();
                                 info!(
                                     "layout {:?} re-anchored: LiveSplit moved {:+},{:+} px (now {:+},{:+} from configured)",
                                     layout_names[active_layout], d.0, d.1, new_off.0, new_off.1
@@ -4755,6 +4796,12 @@ pub async fn run(cfg: Config) -> Result<()> {
             tracker.phase_name()
         );
         let events = tracker.observe(t, obs);
+        // A run began, ended or was re-anchored: the clock a clipped read
+        // would be held to is no longer the one this position's clean
+        // reads built (`LockState::unproved`).
+        if !events.is_empty() {
+            lock.unproved();
+        }
         // A marathon board is up. The timer is the event's running total, the
         // state machine has been fed nothing since the board was recognised,
         // and the only event it has left in it is the tail of whatever was on
@@ -8072,6 +8119,37 @@ mod tests {
                 &mut health,
             ));
         }
+    }
+
+    #[test]
+    fn only_a_clip_at_the_left_edge_alone_can_be_forgiven() {
+        // A 100x25 crop. The "1" of 10:00 on the left edge, the rest clear:
+        // the value says whether the digit was lost.
+        let ink = |left, right, top, bottom| Ink {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        let grown = ink(0, 90, 6, 18);
+        assert!(grown.clipped(100, 25) && grown.clipped_left_only(100, 25));
+        // The fraction against the right edge ("12:14" for 12:14.8 is
+        // within a second of the clock), or the row slipping off the top
+        // or bottom: clipped, and the value cannot vouch for it. Nor when
+        // the left edge is touched as well.
+        for e in [
+            ink(20, 99, 6, 18),
+            ink(20, 90, 1, 18),
+            ink(20, 90, 6, 23),
+            ink(0, 99, 6, 18),
+            ink(0, 90, 0, 18),
+            ink(0, 90, 6, 24),
+        ] {
+            assert!(e.clipped(100, 25), "{e:?}");
+            assert!(!e.clipped_left_only(100, 25), "{e:?}");
+        }
+        // Clear of every edge is not clipped at all.
+        assert!(!ink(10, 90, 6, 18).clipped_left_only(100, 25));
     }
 
     #[test]
