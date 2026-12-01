@@ -442,6 +442,12 @@
     </section>
   </div>
 
+  <section class="card" style="margin-top:14px" id="marathon-runs" hidden>
+    <h2>In marathons</h2>
+    <p class="subnote" id="mr-sub"></p>
+    <table id="mr-table"></table>
+  </section>
+
   <section class="card" style="margin-top:14px" id="other-games" hidden>
     <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
       <h2>The other games</h2>
@@ -1284,6 +1290,41 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   document.getElementById('hours-sub').textContent =
     `${all.length.toLocaleString()} attempts, ${finTot} finished. Busiest half-hour starts ${at(peak)}` +
     (best ? `; best finish rate ${Math.round(best.rate*100)}% around ${at(best.i)}.` : '.');
+})();
+
+/* the tracked game as one game of a marathon. The rosters file it under
+   their own name ("Ninja Gaiden", not "Ninja Gaiden (NES)"), so it never
+   reaches the runs above: one attempt in a ten-game day is not a grind
+   attempt. Listed here so the game's page has all of its finishes. */
+(function marathonRuns() {
+  const base = g => String(g).split(' (')[0].trim().toLowerCase();
+  const me = base(D.current_game);
+  const rows = [];
+  for (const e of D.other_events || []) for (const g of e.games || []) {
+    if (g.game !== D.current_game && base(g.game) === me
+        && g.outcome === 'finished' && g.final_time_ms != null) rows.push({ e, g });
+  }
+  if (!rows.length) return;
+  rows.sort((a, b) => b.g.started_at_ms - a.g.started_at_ms);
+  const best = Math.min(...rows.map(r => r.g.final_time_ms));
+  const day = ms => new Date(ms + TZ).toLocaleDateString(undefined,
+    { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const event = e => {
+    // The file, not the directory: see the event links under "The other games".
+    const num = (e.label.match(/^Arcathlon #(\d+)$/) || [])[1];
+    const href = num ? `/arcathlon/${num}/index.html`
+               : e.randomized ? `/rando/${e.day}/index.html` : null;
+    const name = esc(e.label) + (e.randomized ? ' (random draw)' : '');
+    return href ? `<a href="${href}">${name}</a>` : name;
+  };
+  document.getElementById('mr-sub').textContent =
+    `${D.current_game} as one of the games of a marathon: ${rows.length} finish${rows.length === 1 ? '' : 'es'}, ` +
+    `newest first. One attempt each, so they are not in the attempts, records or golds above.`;
+  document.getElementById('mr-table').innerHTML =
+    `<tr><th>Date</th><th>Event</th><th class="num">Time</th></tr>` +
+    rows.map(({ e, g }) => `<tr><td>${day(g.started_at_ms)}</td><td>${event(e)}</td>` +
+      `<td class="num tnum${g.final_time_ms === best ? ' gold-t' : ''}">${fmt(g.final_time_ms)}</td></tr>`).join('');
+  document.getElementById('marathon-runs').hidden = false;
 })();
 
 /* golds table */
