@@ -9177,7 +9177,7 @@ mod board_probe_tests {
     /// The pane of 2927773950 as the probe read it in the minutes after the
     /// first game finished: the event's title and the one row that has a
     /// time. Three rows are asked by default and the probe passes it by —
-    /// for eight minutes on that broadcast, until the second game finished
+    /// for thirteen minutes on that broadcast, until the second game finished
     /// and the first was no longer new. Told that one row will do, the probe
     /// takes the board on that pane; the same board with its rows filled in
     /// is taken either way.

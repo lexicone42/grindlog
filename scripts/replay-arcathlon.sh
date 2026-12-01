@@ -115,8 +115,8 @@ measure_pane = false
 # One row is enough for the board to take the lock: this configuration has
 # one layout, so the rows have nothing to pick between, and the board has
 # no second row until the second game is finished. At the default of three
-# the board was first taken up as the second game finished on the days
-# nothing else locked sooner, and the first game, on the board for minutes
+# the board was first taken up during the second game or at its end on the
+# days nothing else locked sooner, and the first game, on the board for minutes
 # by then, was "finished before the bot looked" and not recorded
 # (2926878392, 2927773950).
 board_probe_min_rows = 1

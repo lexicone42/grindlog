@@ -135,7 +135,9 @@ rows are what is tracked, and on the race board the timer's digits sit where
 no crop holds them without cutting a digit or taking the logo beside them in —
 both of which the probe rightly refuses. So while unlocked, and only where the
 configuration tracks some board by its rows (`[[games]] mode = "board"`), one
-layout at a time is read as a pane every ten seconds; a pane that
+layout at a time is read as a pane every ten seconds; a pane of three rows
+or more (`layout_search.board_probe_min_rows`; the marathon replay asks one,
+see [marathons](marathons.md)) that
 `marathon::classify` calls a board-mode board twice running grants that
 layout the lock through the same path a timer does (`layout locked … locking
 on the board, not the timer`). A board-granted lock is exempt from the

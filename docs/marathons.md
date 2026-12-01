@@ -22,6 +22,33 @@ recorded. `debug.board_log` is what to read when a game is missing — the
 board is cumulative, so an unreadable stretch delays a reading, it does not
 destroy it.
 
+**The first game is the one that rule can cost**, and the config's
+`board_probe_min_rows = 1` is there for it. The board has no row at all
+while the first game is played (the reader finds rows by their times; the
+probe reads "0 rows" under a title that is the ninth game's name) and one
+row from its finish to the second game's. Nothing holds the layout lock
+through that: the total reads as a timer from second 0 without ever winning
+it, and the board probe asked three rows of a pane before the board could
+(the rows are what tell several layouts apart, and this config has one).
+On the days the timer happened to lock in the pause after game 1 the board
+was read in time (5 s after it on 2924192300, 41 s on 2925989970); on
+2926878392 and 2927773950 it was first read 35 and 13 minutes after, well
+into game 2 or as it finished, and game 1 — its time on the board all that
+while, the total long past it — was a row finished before
+the bot looked: nine rows recorded of ten, and the audit, whose key never
+saw that row change either, said nothing. With one row asked, the board
+takes the lock on the second probe after the first row gains its time
+(20 s apart at `fps = 1`), the tracker is taken up on the passes that
+follow, and the first game is filed as "just finished" with the total still
+standing on it. The rule itself is untouched: a replay started mid-event,
+or a tracker rebuilt after a restart, still takes the rows it finds
+finished as finished before it looked. What this does not cover is a board
+that cannot be read at all for the minutes after game 1 ends and three
+minutes of game 2 (`JUST_NOW_MS`); the sign of a first game lost is a pass
+whose first recorded row has a segment shorter than its total.
+The field needs a binary that knows it (config parsing rejects unknown
+fields), so the script and the build it runs go out together.
+
 `scripts/import-arcathlon.sh` lands those games in the live database, and it
 is **not** `import-vod.sh`: that one replaces a broadcast *day*, which is
 right for a Ninja Gaiden VOD and destructive here, because he has run Ninja
@@ -53,6 +80,15 @@ second over all 38 captures. The same check runs as a test:
 
     ARCATHLON_DB=arcathlon-db cargo test --release \
       replays_every_captured -- --ignored --nocapture
+
+A row that never changes in its log is taken for played unless another
+running of the same event shows the game standing at that value, which is
+what a comparison does. Only an EARLIER running's result can be a later
+board's comparison, though, and the key holds to that order (by VOD id):
+Arcathlon #1's Batman was 13:56 on 2026-11-09 and 13:58 on 11-30, inside the
+two-second tolerance, and until the order was asked the first day's Batman
+was "not played", its recorded run `extra=1`, and a nightly import of that
+pass would have been refused for it.
 
 Two honest limits. Its key is OCR like everything it checks, and it
 disagrees with the keys read off the video by hand in one known place

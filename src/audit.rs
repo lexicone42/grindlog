@@ -182,18 +182,7 @@ pub fn run(cfg: &Config, dir: &Path) -> Result<Totals> {
             summary,
         });
     }
-    // A row that never changed was played unless another running of the same
-    // event shows the same game standing at the same value — which is what a
-    // comparison time does and a result does not.
-    for v in 0..all.len() {
-        for i in 0..all[v].rows.len() {
-            let Some(last) = all[v].rows[i].last else {
-                continue;
-            };
-            let changed = all[v].rows[i].first != Some(last);
-            all[v].rows[i].played = changed || !shown_elsewhere(&all, v, i, last);
-        }
-    }
+    mark_played(&mut all);
     let mut totals = Totals {
         broadcasts: all.len(),
         ..Totals::default()
@@ -732,13 +721,50 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
     (event.map(|i| rosters.event_name(i).to_string()), rows)
 }
 
+/// A row that never changed was played unless another running of the same
+/// event shows the same game standing at the same value — which is what a
+/// comparison time does and a result does not.
+fn mark_played(all: &mut [Broadcast]) {
+    for v in 0..all.len() {
+        for i in 0..all[v].rows.len() {
+            let Some(last) = all[v].rows[i].last else {
+                continue;
+            };
+            let changed = all[v].rows[i].first != Some(last);
+            all[v].rows[i].played = changed || !shown_elsewhere(all, v, i, last);
+        }
+    }
+}
+
+/// Was broadcast `a` made after broadcast `b`? By their names, which are
+/// Twitch's VOD ids (handed out in order) or dated labels; ids as numbers,
+/// so a longer id is a later one.
+fn later(a: &str, b: &str) -> bool {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x > y,
+        _ => a > b,
+    }
+}
+
 /// Does another running of this event show this row's game standing at this
 /// value? Then it is the comparison time and not a result.
+///
+/// Not, though, a LATER running that played the game to that value: its
+/// result was on no board before it was made, and a row here that stands
+/// near it only says he ran the game twice in about the same time.
+/// Arcathlon #1's Batman was 13:56 on 2026-11-09 and 13:58 on 11-30, inside
+/// the tolerance; the first day's row never changes in its log (a row
+/// exists there only once it has its time), so it was taken for a
+/// comparison, its recorded run counted as one the board does not account
+/// for, and the nightly import refuses a pass with one of those.
 fn shown_elsewhere(all: &[Broadcast], v: usize, i: usize, value: i64) -> bool {
     (0..all.len()).any(|w| {
         w != v
             && same_board(&all[v], &all[w])
             && all[w].rows.iter().any(|r| {
+                if later(&all[w].vod, &all[v].vod) && r.first != r.last {
+                    return false;
+                }
                 let same_row = match (&all[v].rows[i].game, &r.game) {
                     // Named games are compared by name: a row that went
                     // unread on one broadcast shifts nothing.
@@ -1007,5 +1033,50 @@ mod tests {
         // Nothing to canonicalise against, so a row is known by its reading.
         assert_eq!(rows[5].game, None);
         assert_eq!(rows[5].read.as_deref(), Some("Zelda"));
+    }
+
+    fn key(vod: &str, first: i64, last: i64) -> Broadcast {
+        Broadcast {
+            vod: vod.into(),
+            event: Some("#1".into()),
+            rows: vec![KeyRow {
+                slot: 0,
+                read: Some("Batman".into()),
+                game: Some("Batman".into()),
+                first: Some(first),
+                last: Some(last),
+                played: false,
+            }],
+            recorded: Vec::new(),
+            summary: String::new(),
+        }
+    }
+
+    /// A row that never changed is a comparison where another running of the
+    /// event shows the game at that value — but a later running's RESULT is
+    /// not something an earlier board could have shown. Arcathlon #1 on two
+    /// days: Batman in 13:56, then three weeks later 13:56 as the comparison
+    /// and 13:58 as the result, two seconds from the first day's and inside
+    /// the tolerance. The first day's row was played.
+    #[test]
+    fn a_later_runs_result_is_not_an_earlier_boards_comparison() {
+        let (a, b) = (13 * 60_000 + 56_000, 13 * 60_000 + 58_000);
+        let mut all = vec![key("2924192300", a, a), key("2945411961", a, b)];
+        mark_played(&mut all);
+        assert!(all[0].rows[0].played, "the first day's result");
+        assert!(all[1].rows[0].played, "the row that changed");
+
+        // The other way round it is a comparison still: a row standing all
+        // day at what an EARLIER running ended on, or at what another
+        // running shows unchanged, whichever of the two came first.
+        let mut all = vec![key("2924192300", b, a), key("2945411961", a, a)];
+        mark_played(&mut all);
+        assert!(
+            !all[1].rows[0].played,
+            "the earlier result, shown as it was"
+        );
+        let mut all = vec![key("2924192300", a, a), key("2945411961", a, a)];
+        mark_played(&mut all);
+        assert!(!all[0].rows[0].played && !all[1].rows[0].played);
     }
 }

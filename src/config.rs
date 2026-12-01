@@ -184,7 +184,7 @@ pub struct LayoutSearchCfg {
     /// (`scripts/replay-arcathlon.sh`) three is too many: its board has no
     /// row until the first game is finished and one row until the second
     /// is, nothing else locks there while the total runs, and a first game
-    /// first seen as the second finished was "finished before the bot
+    /// first seen minutes into the second was "finished before the bot
     /// looked" and never recorded (2926878392, 2927773950). At 1 the board is
     /// taken up on its title and its first row.
     pub board_probe_min_rows: u32,
