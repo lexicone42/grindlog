@@ -1154,13 +1154,20 @@ const DISPLACED_PX: i32 = 40;
 /// The board probe: one OCR of the pane, read as a board against every
 /// layout's timer rectangle, and the layout whose reading has the most rows
 /// and classifies as a board-mode board. None where no layout's does, or
-/// where the best reading has under three rows: the pane is one image and
+/// where the best reading has under three rows
+/// (`layout_search.board_probe_min_rows`): the pane is one image and
 /// every layout sees the same title, and `classify` takes a title alone as
 /// enough to start a marathon — so a title cannot pick a layout, and the
 /// first cut of this locked the race board to a layout whose timer sat
 /// above every one of its rows. The rows pick the layout: they are read
 /// only above the timer rectangle, so the rectangle that stands under them
 /// is the one that reads them.
+/// A configuration with one layout has nothing to pick, and the marathon
+/// replay asks for one row: an Arcathlon board has no row at all until the
+/// first game is finished (the reader finds rows by their times) and one
+/// until the second is, and waiting for three took the board up as the
+/// second game finished, with the first on it for minutes already and so
+/// "finished before the bot looked" (`probe_takes`).
 /// The pane binarises differently per theme: at his Ninja Gaiden pane's
 /// `[splits] threshold` (150) the race board reads one to four rows a pass,
 /// and at the 100 that reads the race board at ten, the Ninja Gaiden pane's
@@ -1252,12 +1259,7 @@ async fn probe_boards_at(
                 marathon::Verdict::Silent => "silent".to_string(),
             }
         );
-        if board.rows.len() < 3
-            || !matches!(
-                marathon::classify_at(&board, cfg, current, at_ms),
-                marathon::Verdict::Board(_)
-            )
-        {
+        if !probe_takes(&board, cfg, current, at_ms) {
             continue;
         }
         if best
@@ -1268,6 +1270,24 @@ async fn probe_boards_at(
         }
     }
     Ok(best)
+}
+
+/// Is this reading of the pane, against one layout's timer rectangle, a
+/// board the probe may lock that layout on? One that classifies as a board
+/// tracked by its rows and has the rows to say which layout it belongs to:
+/// `layout_search.board_probe_min_rows`, three unless the configuration has
+/// nothing to pick between and says so (see `probe_boards`).
+fn probe_takes(
+    board: &Board,
+    cfg: &Config,
+    current: Option<&marathon::Marathon>,
+    at_ms: i64,
+) -> bool {
+    board.rows.len() >= cfg.layout_search.board_probe_min_rows as usize
+        && matches!(
+            marathon::classify_at(board, cfg, current, at_ms),
+            marathon::Verdict::Board(_)
+        )
 }
 
 /// The rectangle a layout's pane pass reads: its own crops' bounding box
@@ -2167,6 +2187,7 @@ async fn track_marathon(
     health: &mut db::SessionHealth,
     at_ms: i64,
     total_ms: Option<i64>,
+    watched_from_ms: Option<i64>,
     keep: &mut MarathonKeep,
 ) -> bool {
     // The tracker set aside for a drop counts as the one in force for
@@ -2364,6 +2385,10 @@ async fn track_marathon(
     let Some(m) = state.as_mut() else {
         return false;
     };
+    // Where the clock this session follows began: a session that has watched
+    // the total since zero has watched every game on the board finish,
+    // however late it first reads the rows.
+    m.watched_from(watched_from_ms);
     let completions = m.observe(board, at_ms, total_ms);
     keep.save(m, at_ms);
     let unmatched = m.unmatched();
@@ -4364,6 +4389,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 &mut health,
                                 at_ms,
                                 marathon_total(last_timer_seen, t),
+                                timer_clock.since(),
                                 &mut marathon_keep,
                             )
                             .await;
@@ -5299,6 +5325,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         &mut health,
                         at_ms,
                         marathon_total(last_timer_seen, t),
+                        timer_clock.since(),
                         &mut marathon_keep,
                     )
                     .await;
@@ -9110,5 +9137,85 @@ mod known_games_tests {
             ("oon Crystal", None),
         ]);
         all(&f, 1, "Moon Crystal / Big 20 #23");
+    }
+}
+
+#[cfg(test)]
+mod board_probe_tests {
+    use super::*;
+    use crate::board::BoardRow;
+    use crate::config::{GameAlias, GameMode};
+
+    /// The marathon replay's configuration, as far as the probe reads it: one
+    /// entry tracked by its rows, matched on the event's title.
+    fn cfg(min_rows: Option<u32>) -> Config {
+        let mut cfg = Config::for_test_with_min_final(660_000);
+        cfg.game.name = "Ninja Gaiden (NES)".into();
+        cfg.games = vec![GameAlias {
+            name: "Arcathlon".into(),
+            category: Some("10 games".into()),
+            r#match: vec!["arcath".into(), "randomized".into()],
+            mode: GameMode::Board,
+            roster: None,
+            rosters: Arc::default(),
+        }];
+        if let Some(n) = min_rows {
+            cfg.layout_search.board_probe_min_rows = n;
+        }
+        cfg
+    }
+
+    fn pane(title: &str, rows: &[(&str, &[&str])]) -> Board {
+        Board {
+            title: Some(title.into()),
+            subtitle: None,
+            counter: None,
+            rows: rows
+                .iter()
+                .map(|(name, cells)| BoardRow {
+                    name: Some(name.to_string()),
+                    cells: cells.iter().map(|c| c.to_string()).collect(),
+                    y: 0,
+                })
+                .collect(),
+        }
+    }
+
+    /// The pane of 2927773950 as the probe read it in the minutes after the
+    /// first game finished: the event's title and the one row that has a
+    /// time. Three rows are asked by default and the probe passes it by —
+    /// for thirteen minutes on that broadcast, until the second game finished
+    /// and the first was no longer new. Told that one row will do, the probe
+    /// takes the board on that pane; the same board with its rows filled in
+    /// is taken either way.
+    #[test]
+    fn the_probe_takes_a_board_with_one_row_only_where_told_to() {
+        let first_row = pane("Arcathion #5", &[("Castlevania Ill", &["40:06", "40:06"])]);
+        assert!(!probe_takes(&first_row, &cfg(None), None, 0));
+        assert!(probe_takes(&first_row, &cfg(Some(1)), None, 0));
+        let three = pane(
+            "Arcathion #5",
+            &[
+                ("Castlevania Ill", &["40:06", "40:06"]),
+                ("Duck Tales", &["8:40", "48:47"]),
+                ("Joumey to Silius", &[]),
+            ],
+        );
+        assert!(probe_takes(&three, &cfg(None), None, 0));
+        assert!(probe_takes(&three, &cfg(Some(1)), None, 0));
+    }
+
+    /// One row is still a row of a board the configuration tracks. While the
+    /// first game is being played the reader finds no row and takes a game's
+    /// name for the title, and a pane with a row under a title that is no
+    /// event's is somebody's run: neither takes the lock at any setting.
+    #[test]
+    fn one_row_is_not_enough_without_the_board() {
+        let playing = pane("Shatterhand", &[]);
+        assert!(!probe_takes(&playing, &cfg(Some(1)), None, 0));
+        let untitled = pane("Arcathion #5", &[]);
+        assert!(!probe_takes(&untitled, &cfg(Some(1)), None, 0));
+        let a_run = pane("Kid Icarus", &[("1-1", &["0:45", "0:45"])]);
+        assert!(!probe_takes(&a_run, &cfg(Some(1)), None, 0));
     }
 }

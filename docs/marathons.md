@@ -22,6 +22,57 @@ recorded. `debug.board_log` is what to read when a game is missing — the
 board is cumulative, so an unreadable stretch delays a reading, it does not
 destroy it.
 
+**The first game is the one that rule could cost**, and two things keep it.
+The board has no row at all while the first game is played (the reader
+finds rows by their times; the probe reads "0 rows" under a title that is
+the ninth game's name) and one row from its finish to the second game's.
+Nothing holds the layout lock through that: the total reads as a timer from
+second 0 without ever winning it, and the board probe asked three rows of a
+pane before the board could (the rows are what tell several layouts apart,
+and this config has one). On the days the timer happened to lock in the
+pause after game 1 the board was read in time (5 s after it on 2924192300,
+41 s on 2925989970); on 2926878392 and 2927773950 it was first read 35 and
+13 minutes after, and game 1 — its time on the board all that while, the
+total long past it — was a row finished before the bot looked: nine rows
+recorded of ten.
+
+- **The board is taken up on its first row**: the config's
+  `board_probe_min_rows = 1` (`[layout_search]`, default 3, which is what
+  live runs). The probe counts frames of the probing branch, and a paused
+  scene skips three in four of those, so "two probes running" is 40 s while
+  the total runs and up to 160 s while it stands; on those two days the
+  board now takes the lock 92 and 219 s after game 1 ends. That alone
+  filed both games, inside the tracker's three-minute "just finished"
+  window and not by much: the paused frame of 2926878392 read row 1 with
+  one of its two cells on every pass (a row that reads one time says
+  nothing), and the row was filed with the total 70 s past it.
+- **A session that watched the total from zero has watched every game
+  finish** (`Marathon::watched_from`). The rule is about a tracker that
+  comes to an event part-way, and a replay from second 0 does not: it reads
+  the total every second from 0:03 on, lock or no lock. The run loop tells
+  the tracker where the clock it follows began (`sanity::Monotone::since`:
+  its first reading, or the first of the readings that last replaced what
+  was held), and where that is within a minute of zero, the tracker is the
+  first this broadcast has had for the event (not one rebuilt over rows
+  already filed, nor carried across a restart), no roster of the entry is
+  an ordered one, and no row on the pass stands ahead of the total (a
+  comparison board shows itself by the rows he has not reached), a row
+  carrying its time at first sight is judged as a completion instead of
+  taken for a baseline. The row above vouches for it once filed; the first
+  row has only its own two columns, which must settle on the same time
+  (its segment is its cumulative). The log says `carrying 40:06 when first
+  read, the total at 48:49; this session has watched the total since 0:00`,
+  and the run is dated back by as far as the total has run past the row.
+  Replayed over the old, late board logs of those two days
+  (`audit-arcathlon.sh`), this alone files both first games and moves no
+  other row of the 47 captures.
+
+Started mid-event (`ARCA_START` past the first finish), the clock begins
+where the replay does and the rows already on the board are finished before
+it looked, as before. The `board_probe_min_rows` field needs a binary that
+knows it (config parsing rejects unknown fields), so the script and the
+build it runs go out together.
+
 `scripts/import-arcathlon.sh` lands those games in the live database, and it
 is **not** `import-vod.sh`: that one replaces a broadcast *day*, which is
 right for a Ninja Gaiden VOD and destructive here, because he has run Ninja
@@ -53,6 +104,35 @@ second over all 38 captures. The same check runs as a test:
 
     ARCATHLON_DB=arcathlon-db cargo test --release \
       replays_every_captured -- --ignored --nocapture
+
+A row that never changes in its log is taken for played unless another
+running of the same event shows the game standing at that value, which is
+what a comparison does. Only an EARLIER running's result can be a later
+board's comparison, though, and the key holds to that order (by VOD id):
+Arcathlon #1's Batman was 13:56 on 2026-11-09 and 13:58 on 11-30, inside the
+two-second tolerance, and until the order was asked the first day's Batman
+was "not played", its recorded run `extra=1`, and a nightly import of that
+pass would have been refused for it.
+
+Two more things the key holds to, both found when the two November days
+were replayed again and their passes, right in every row, audited as wrong.
+*Which passes are the board's*: where the names on a pass fit an event's
+roster (ten such passes or more), the key is read off those passes alone.
+The practice pane after a marathon has a column of times too, and on
+2927773950 its nine-row passes outnumbered the marathon's ten-row ones; the
+key was read off a board of nine rows ending at 16:10, 16:44, 18:04, and
+nine recorded games were ones "the board does not account for". *What a
+row came to rest on*: the last settled reading, unless the row went back to
+another value after first showing that one — a finished row keeps its time,
+so two values that alternate are a time and a misreading of it, and the one
+read more often since is the time. Hebereke's 2:36:09 came back "2:38:09"
+on a fifth of the passes all afternoon, and whether the broadcast's last
+pass was one of them decided `extra=0` or `extra=1`. Over the captures that
+rule took three standing `BAD` lines away, each a recorded time the board
+does show on most passes (2815906003 Hebereke 2:29:59 against a "2:20:59"
+read 34 times of 250, 2838900611 Castlevania II, 2930665710 Jurassic Park),
+and one "played, not recorded" that was a comparison (2827131990); no `REC`
+line moved, since the tracker is not what changed.
 
 Two honest limits. Its key is OCR like everything it checks, and it
 disagrees with the keys read off the video by hand in one known place

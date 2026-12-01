@@ -135,7 +135,9 @@ rows are what is tracked, and on the race board the timer's digits sit where
 no crop holds them without cutting a digit or taking the logo beside them in —
 both of which the probe rightly refuses. So while unlocked, and only where the
 configuration tracks some board by its rows (`[[games]] mode = "board"`), one
-layout at a time is read as a pane every ten seconds; a pane that
+layout at a time is read as a pane every ten seconds; a pane of three rows
+or more (`layout_search.board_probe_min_rows`; the marathon replay asks one,
+see [marathons](marathons.md)) that
 `marathon::classify` calls a board-mode board twice running grants that
 layout the lock through the same path a timer does (`layout locked … locking
 on the board, not the timer`). A board-granted lock is exempt from the
@@ -796,6 +798,7 @@ row's own name as the board prints it otherwise (`Astyanax`, `SMB3
 (`Arcathlon`), and its `category` field then describes the board rather than
 the runs; `final_time_ms` is the row's segment time; `last_timer_ms` is the
 marathon total the row ended at; `ended_at_ms` is the pane pass that saw it
+(for a row first read late, that less what the total has run past it)
 and `started_at_ms` that minus the segment. The session is tagged with the
 event and its number when the title prints one (`Arcathlon #6`). While such
 a board is on screen nothing else is recorded from the timer, and a
@@ -820,7 +823,10 @@ difference when the column will not agree (the log says so). A completion is
 recorded once and only once: within a session by its slot, and across a
 restart mid-event by reconciling `last_timer_ms` against the database. Games
 finished before the bot first read the board are not recorded — nothing says
-when they happened — so a marathon has to be watched from its start. Replay
+when they happened — so a marathon has to be watched from its start; a
+session that HAS watched its total run from zero files the rows it first
+reads late, since nothing on its board was finished before it looked
+([marathons](marathons.md), *The first game*). Replay
 one with `scripts/replay-arcathlon.sh <vod_id>`.
 
 **One canonical name per game (`roster`).** `runs.game` groups by exact

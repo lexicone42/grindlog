@@ -90,6 +90,10 @@ pub struct Monotone {
     /// The last reading believed.
     held: Option<Reading>,
     chain: Option<Chain>,
+    /// What the clock read when this unbroken run of believed readings
+    /// began: the first reading of all, or the first of the chain that last
+    /// replaced what was held.
+    since: Option<i64>,
 }
 
 /// Could the clock have gone from one reading to the other?
@@ -108,6 +112,9 @@ impl Monotone {
     pub fn push(&mut self, wall_ms: i64, value_ms: i64) -> Option<i64> {
         let now = (wall_ms, value_ms);
         if self.held.is_none_or(|h| reachable(h, now)) {
+            if self.held.is_none() {
+                self.since = Some(value_ms);
+            }
             self.held = Some(now);
             self.chain = None;
             return Some(value_ms);
@@ -118,17 +125,56 @@ impl Monotone {
         };
         self.chain = Some((first, last, n));
         if n >= REANCHOR && last.1 > first.1 {
+            self.since = Some(first.1);
             self.held = Some(now);
             self.chain = None;
             return Some(value_ms);
         }
         None
     }
+
+    /// What the clock read when the timeline now believed began. A session
+    /// that has followed the marathon total without a break since it stood
+    /// at zero has watched every game on the board finish, whenever it first
+    /// reads the board (`marathon::Marathon::watched_from`); one that came to
+    /// the event part-way began at whatever the total stood at then, and a
+    /// clock replaced by another (a misread first reading, a second timer on
+    /// the pane) began where the readings that replaced it did.
+    pub fn since(&self) -> Option<i64> {
+        self.since
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the clock now believed began: the first reading, through pauses
+    /// and for as long as every reading is one it could have made; and the
+    /// first reading of the run that replaced it once one has.
+    #[test]
+    fn the_clock_remembers_where_it_began() {
+        let mut m = Monotone::new();
+        assert_eq!(m.since(), None);
+        m.push(0, 0);
+        m.push(1000, 1000);
+        m.push(600_000, 1000);
+        m.push(2_400_000, 1_801_000);
+        assert_eq!(m.since(), Some(0), "one clock from zero, pause and all");
+        // Wreckage is not believed and changes nothing.
+        assert_eq!(m.push(2_401_000, 9_699_000), None);
+        assert_eq!(m.since(), Some(0));
+        // A session that came to the event part-way: a first reading lost its
+        // hour, the clock is replaced by the one that counts, and that one
+        // began where its own readings did.
+        let mut m = Monotone::new();
+        m.push(0, 35_000);
+        assert_eq!(m.since(), Some(35_000));
+        assert_eq!(m.push(1000, 7_836_000), None);
+        assert_eq!(m.push(2000, 7_837_000), None);
+        assert_eq!(m.push(3000, 7_838_000), Some(7_838_000));
+        assert_eq!(m.since(), Some(7_836_000));
+    }
 
     /// A clock that counts up is believed; one that goes backwards, or
     /// faster than the wall clock, is not.

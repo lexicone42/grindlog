@@ -175,6 +175,19 @@ pub struct LayoutSearchCfg {
     /// first pass measured the columns, every later pass read the columns
     /// alone, no row had a name and no board was ever recognised.
     pub measure_pane: bool,
+    /// The fewest rows the board probe asks of a pane before the board may
+    /// take the lock (`app::probe_takes`). Three by default, because the
+    /// pane is one image and every layout reads the same title off it: only
+    /// the rows, read above each layout's own timer rectangle, say which
+    /// layout the board belongs to. A configuration with one layout has
+    /// nothing to pick between, and for the marathon replay
+    /// (`scripts/replay-arcathlon.sh`) three is too many: its board has no
+    /// row until the first game is finished and one row until the second
+    /// is, nothing else locks there while the total runs, and a first game
+    /// first seen minutes into the second was "finished before the bot
+    /// looked" and never recorded (2926878392, 2927773950). At 1 the board is
+    /// taken up on its title and its first row.
+    pub board_probe_min_rows: u32,
 }
 
 impl Default for LayoutSearchCfg {
@@ -184,6 +197,7 @@ impl Default for LayoutSearchCfg {
             step_px: 12,
             dark_frames_search: 30,
             measure_pane: true,
+            board_probe_min_rows: 3,
         }
     }
 }
@@ -1307,6 +1321,18 @@ mod tests {
         assert!(!cfg.layout_search.measure_pane);
         assert_eq!(cfg.layout_search.drift_px, 0);
         assert_eq!(cfg.layout_search.step_px, 12);
+    }
+
+    /// The board probe asks three rows of a pane unless the configuration
+    /// says fewer will do.
+    #[test]
+    fn the_board_probe_asks_three_rows_unless_told_otherwise() {
+        let cfg = parse("[stream]\nchannel = \"x\"\n").unwrap();
+        assert_eq!(cfg.layout_search.board_probe_min_rows, 3);
+        let cfg = parse("[stream]\nchannel = \"x\"\n[layout_search]\nboard_probe_min_rows = 1\n")
+            .unwrap();
+        assert_eq!(cfg.layout_search.board_probe_min_rows, 1);
+        assert!(cfg.layout_search.measure_pane);
     }
 
     #[test]

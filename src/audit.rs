@@ -81,6 +81,10 @@ const NEAR_MS: i64 = 2000;
 /// the code under test.
 const MARATHON_COLUMN_MS: i64 = 20 * 60_000;
 
+/// Passes whose names identify an event before the key is read off those
+/// passes alone (`read_board`): ten minutes of the board at the least.
+const NAMED_PASSES: usize = 10;
+
 /// How much of two boards' games must agree before they are taken to be two
 /// runnings of the same event, in tenths. Only used where neither board fits
 /// a roster; a numbered event says which it is itself.
@@ -182,18 +186,7 @@ pub fn run(cfg: &Config, dir: &Path) -> Result<Totals> {
             summary,
         });
     }
-    // A row that never changed was played unless another running of the same
-    // event shows the same game standing at the same value — which is what a
-    // comparison time does and a result does not.
-    for v in 0..all.len() {
-        for i in 0..all[v].rows.len() {
-            let Some(last) = all[v].rows[i].last else {
-                continue;
-            };
-            let changed = all[v].rows[i].first != Some(last);
-            all[v].rows[i].played = changed || !shown_elsewhere(&all, v, i, last);
-        }
-    }
+    mark_played(&mut all);
     let mut totals = Totals {
         broadcasts: all.len(),
         ..Totals::default()
@@ -574,14 +567,17 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
         .with_context(|| format!("reading boards-{vod}.jsonl"))?;
     let obs = std::fs::read_to_string(dir.join(format!("obs-{vod}.jsonl"))).unwrap_or_default();
     let mut clock = crate::sanity::Monotone::new();
-    let reads: Vec<(i64, i64)> = obs
+    // With each reading, where the clock that made it began: what the run
+    // loop tells the tracker before every pass (`Marathon::watched_from`).
+    let reads: Vec<(i64, i64, Option<i64>)> = obs
         .lines()
         .filter_map(|l| serde_json::from_str::<LoggedObs>(l).ok())
         .filter_map(|o| o.parsed_ms.map(|v| (o.t_ms, v)))
-        .filter_map(|(t, v)| clock.push(t, v).map(|v| (t, v)))
+        .filter_map(|(t, v)| clock.push(t, v).map(|v| (t, v, clock.since())))
         .collect();
     let mut next = 0usize;
     let mut last: Option<(i64, i64)> = None;
+    let mut since: Option<i64> = None;
     let mut out = Vec::new();
     for line in boards.lines() {
         let Ok(b) = serde_json::from_str::<LoggedBoard>(line) else {
@@ -589,6 +585,7 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
         };
         while next < reads.len() && reads[next].0 <= b.t_ms {
             last = Some((reads[next].1, reads[next].0));
+            since = reads[next].2;
             next += 1;
         }
         out.push(Pass {
@@ -596,6 +593,7 @@ pub fn passes_from_logs(dir: &Path, vod: &str) -> Result<Vec<Pass>> {
             total_ms: last
                 .filter(|(_, seen)| b.t_ms - seen <= 30_000)
                 .map(|(v, _)| v),
+            watched_from_ms: since,
             board: Board {
                 title: b.title,
                 subtitle: None,
@@ -635,6 +633,34 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
                 .is_some_and(|m| m > MARATHON_COLUMN_MS)
         })
         .collect();
+    // And, where the names on a pass say which event's board it is, only the
+    // passes that do. A practice pane after the marathon has a column too:
+    // on 2927773950 an hour of nine-row passes, their totals past twenty
+    // minutes, outnumbered the marathon's ten-row passes once the board was
+    // taken up on its first row (the thirty quick passes after a take-up
+    // then fall on a board of one row), and the key was read off a board of
+    // nine rows that ended at 16:10, 16:44, 18:04 — nine recorded games "the
+    // board does not account for". Its rows are stages, not games, and fit
+    // no roster. A randomized draw fits none either, and is read as before.
+    let named: Vec<&Pass> = mine
+        .iter()
+        .copied()
+        .filter(|p| {
+            let legible: Vec<String> = p
+                .board
+                .rows
+                .iter()
+                .filter_map(|r| r.name.as_deref().and_then(clean_name))
+                .collect();
+            let legible: Vec<&str> = legible.iter().map(String::as_str).collect();
+            rosters.identify(&legible).is_some()
+        })
+        .collect();
+    let mine = if named.len() >= NAMED_PASSES {
+        named
+    } else {
+        mine
+    };
     let mut widths: HashMap<usize, usize> = HashMap::new();
     for p in mine.iter().filter(|p| p.board.rows.len() >= 6) {
         *widths.entry(p.board.rows.len()).or_insert(0) += 1;
@@ -715,7 +741,12 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
     let rows = (0..width)
         .map(|i| {
             let first = settled[i].iter().find(|&&v| v >= floor_first).copied();
-            let last = settled[i].iter().rev().find(|&&v| v >= floor_last).copied();
+            let over: Vec<i64> = settled[i]
+                .iter()
+                .copied()
+                .filter(|v| *v >= floor_last)
+                .collect();
+            let last = came_to_rest(&over);
             floor_first = first.unwrap_or(floor_first);
             floor_last = last.unwrap_or(floor_last);
             KeyRow {
@@ -732,13 +763,73 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
     (event.map(|i| rosters.event_name(i).to_string()), rows)
 }
 
+/// What a row came to rest on, from its settled readings in order. The last
+/// of them, unless the row went back to another value after first showing
+/// it: a finished row keeps its time, so two values that alternate are one
+/// time and a misreading of it, and the one read more often since is the
+/// time. Hebereke's 2:36:09 on 2926878392 came back "2:38:09" on 22 passes
+/// of 116, all afternoon; whether the last pass of the broadcast was one of
+/// them is a coin with a fifth of its weight on the wrong side, and on one
+/// replay it was — a recorded game "the board does not account for".
+fn came_to_rest(settled: &[i64]) -> Option<i64> {
+    let last = *settled.last()?;
+    let since = settled.iter().position(|v| *v == last)?;
+    let mut counts: HashMap<i64, usize> = HashMap::new();
+    for v in &settled[since..] {
+        *counts.entry(*v).or_insert(0) += 1;
+    }
+    // Counted from the last value's first reading, which is its own: a tie
+    // is the other value's.
+    counts
+        .into_iter()
+        .max_by_key(|(v, n)| (*n, *v != last, *v))
+        .map(|(v, _)| v)
+}
+
+/// A row that never changed was played unless another running of the same
+/// event shows the same game standing at the same value — which is what a
+/// comparison time does and a result does not.
+fn mark_played(all: &mut [Broadcast]) {
+    for v in 0..all.len() {
+        for i in 0..all[v].rows.len() {
+            let Some(last) = all[v].rows[i].last else {
+                continue;
+            };
+            let changed = all[v].rows[i].first != Some(last);
+            all[v].rows[i].played = changed || !shown_elsewhere(all, v, i, last);
+        }
+    }
+}
+
+/// Was broadcast `a` made after broadcast `b`? By their names, which are
+/// Twitch's VOD ids (handed out in order) or dated labels; ids as numbers,
+/// so a longer id is a later one.
+fn later(a: &str, b: &str) -> bool {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x > y,
+        _ => a > b,
+    }
+}
+
 /// Does another running of this event show this row's game standing at this
 /// value? Then it is the comparison time and not a result.
+///
+/// Not, though, a LATER running that played the game to that value: its
+/// result was on no board before it was made, and a row here that stands
+/// near it only says he ran the game twice in about the same time.
+/// Arcathlon #1's Batman was 13:56 on 2026-11-09 and 13:58 on 11-30, inside
+/// the tolerance; the first day's row never changes in its log (a row
+/// exists there only once it has its time), so it was taken for a
+/// comparison, its recorded run counted as one the board does not account
+/// for, and the nightly import refuses a pass with one of those.
 fn shown_elsewhere(all: &[Broadcast], v: usize, i: usize, value: i64) -> bool {
     (0..all.len()).any(|w| {
         w != v
             && same_board(&all[v], &all[w])
             && all[w].rows.iter().any(|r| {
+                if later(&all[w].vod, &all[v].vod) && r.first != r.last {
+                    return false;
+                }
                 let same_row = match (&all[v].rows[i].game, &r.game) {
                     // Named games are compared by name: a row that went
                     // unread on one broadcast shifts nothing.
@@ -925,6 +1016,7 @@ mod tests {
         Pass {
             at_ms,
             total_ms: None,
+            watched_from_ms: None,
             board: Board {
                 title: Some("Arcathlon".into()),
                 subtitle: None,
@@ -1007,5 +1099,65 @@ mod tests {
         // Nothing to canonicalise against, so a row is known by its reading.
         assert_eq!(rows[5].game, None);
         assert_eq!(rows[5].read.as_deref(), Some("Zelda"));
+    }
+
+    /// The value a row came to rest on: the last, for a row that changed
+    /// and stayed changed, however late; the one read more often, for a row
+    /// whose last reading is a misreading it has come back from before.
+    #[test]
+    fn a_misreading_on_the_last_pass_is_not_what_the_row_came_to() {
+        let (t, m, c) = (9_369_000, 9_489_000, 9_000_000);
+        assert_eq!(came_to_rest(&[]), None);
+        assert_eq!(came_to_rest(&[t, t, t]), Some(t));
+        // A comparison all day and the result on the last two passes.
+        assert_eq!(came_to_rest(&[c, c, c, c, c, t, t]), Some(t));
+        // The result, and a misreading of it that comes and goes.
+        assert_eq!(came_to_rest(&[c, c, t, t, m, t, t, m, t, m]), Some(t));
+        assert_eq!(came_to_rest(&[c, c, t, m, t, t, m, t, t]), Some(t));
+    }
+
+    fn key(vod: &str, first: i64, last: i64) -> Broadcast {
+        Broadcast {
+            vod: vod.into(),
+            event: Some("#1".into()),
+            rows: vec![KeyRow {
+                slot: 0,
+                read: Some("Batman".into()),
+                game: Some("Batman".into()),
+                first: Some(first),
+                last: Some(last),
+                played: false,
+            }],
+            recorded: Vec::new(),
+            summary: String::new(),
+        }
+    }
+
+    /// A row that never changed is a comparison where another running of the
+    /// event shows the game at that value — but a later running's RESULT is
+    /// not something an earlier board could have shown. Arcathlon #1 on two
+    /// days: Batman in 13:56, then three weeks later 13:56 as the comparison
+    /// and 13:58 as the result, two seconds from the first day's and inside
+    /// the tolerance. The first day's row was played.
+    #[test]
+    fn a_later_runs_result_is_not_an_earlier_boards_comparison() {
+        let (a, b) = (13 * 60_000 + 56_000, 13 * 60_000 + 58_000);
+        let mut all = vec![key("2924192300", a, a), key("2945411961", a, b)];
+        mark_played(&mut all);
+        assert!(all[0].rows[0].played, "the first day's result");
+        assert!(all[1].rows[0].played, "the row that changed");
+
+        // The other way round it is a comparison still: a row standing all
+        // day at what an EARLIER running ended on, or at what another
+        // running shows unchanged, whichever of the two came first.
+        let mut all = vec![key("2924192300", b, a), key("2945411961", a, a)];
+        mark_played(&mut all);
+        assert!(
+            !all[1].rows[0].played,
+            "the earlier result, shown as it was"
+        );
+        let mut all = vec![key("2924192300", a, a), key("2945411961", a, a)];
+        mark_played(&mut all);
+        assert!(!all[0].rows[0].played && !all[1].rows[0].played);
     }
 }

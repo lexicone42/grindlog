@@ -153,6 +153,13 @@ const KEEPS_TIME_MS: i64 = 40_000;
 /// on 2026-10-01, filed as a finish and the previous run's time).
 const FIRST_READING_AHEAD_MS: i64 = 5_000;
 
+/// How near zero the clock this session follows must have begun for the
+/// session to have watched the event from its start (`Marathon::watched_from`).
+/// The total stands at 0:00 before the first game and is read within seconds
+/// of starting; a session that comes to an event part-way begins at whatever
+/// the total stands at, minutes or hours in.
+const WATCHED_FROM_START_MS: i64 = 60_000;
+
 /// How far behind the marathon total a cumulative may be and still be a game
 /// that has only just finished. Three minutes: the board is read once a
 /// minute, and the total is frozen through the pause between games anyway.
@@ -350,6 +357,11 @@ struct Slot {
     blank_passes: u32,
     /// When the runner's row first moved below this one.
     passed_ms: Option<i64>,
+    /// The row carried its time when this tracker first read it, and was
+    /// taken for finished on the session's watch (`Marathon::watched_from`)
+    /// rather than for a baseline.
+    #[serde(default)]
+    on_watch: bool,
 }
 
 impl Slot {
@@ -978,6 +990,20 @@ pub struct Marathon {
     /// of the event is measured against (`new_run_under`).
     #[serde(default)]
     filed_max: Option<i64>,
+    /// What the clock the session follows read when it began
+    /// (`sanity::Monotone::since`), as the run loop last said. Not saved: it
+    /// is the session's, and a restarted bot's clock begins where it starts.
+    #[serde(skip)]
+    watched_from_ms: Option<i64>,
+    /// Started over completions already filed for this broadcast (`seed`):
+    /// a tracker rebuilt mid-event, which did not see the board's first
+    /// passes.
+    #[serde(default)]
+    seeded: bool,
+    /// This pass: the session has watched the event from its start and no
+    /// row on the board stands ahead of the total (`whole_event_watched`).
+    #[serde(skip)]
+    pass_on_watch: bool,
 }
 
 impl Marathon {
@@ -1007,6 +1033,9 @@ impl Marathon {
             clock_seen: [None; 2],
             behind: Vec::new(),
             filed_max: None,
+            watched_from_ms: None,
+            seeded: false,
+            pass_on_watch: false,
         }
     }
 
@@ -1037,6 +1066,61 @@ impl Marathon {
 
     pub fn seed(&mut self, cumulatives: &[i64]) {
         self.known = cumulatives.to_vec();
+        self.seeded = !cumulatives.is_empty();
+    }
+
+    /// What the clock the session follows read when it began
+    /// ([`crate::sanity::Monotone::since`]), told before each pass.
+    ///
+    /// A row already carrying its time when the board is first read was
+    /// finished before the bot looked, and is not recorded: that rule is what
+    /// keeps a tracker that comes to an event part-way from filing the games
+    /// before it. But the board can be first read long after the session
+    /// began. An Arcathlon board has no row until its first game is finished
+    /// and nothing holds the layout lock while the total runs, so on
+    /// 2926878392 and 2927773950 the first pane pass came 35 and 13 minutes
+    /// after game 1 ended, with the total read off the timer crop every
+    /// second since 0:03 — and game 1 was "finished before the bot looked".
+    /// A session whose clock began at zero and has not been replaced since
+    /// has watched the whole event: nothing on its board was finished before
+    /// it looked, whenever it first reads the rows (`whole_event_watched`).
+    pub fn watched_from(&mut self, since_ms: Option<i64>) {
+        self.watched_from_ms = since_ms;
+    }
+
+    /// Has the session this tracker runs in watched the event from its
+    /// start? Its clock began near zero (`watched_from`); the tracker is the
+    /// first this broadcast has had for the event, not one rebuilt over
+    /// completions already filed or carried across a restart, whose rows it
+    /// does not file twice; and the board is not an ordered one (nor one
+    /// that may yet be identified as one: no roster of this entry is), where
+    /// every unrun row carries the previous run's time from the first pass
+    /// and a time at or behind the clock is no finish.
+    fn whole_event_watched(&self) -> bool {
+        !self.rosters.any_ordered()
+            && !self.seeded
+            && !self.carried_on
+            && self
+                .watched_from_ms
+                .is_some_and(|w| w <= WATCHED_FROM_START_MS)
+    }
+
+    /// Does the first row's own board speak for a finish the total has left
+    /// far behind? For a row taken as finished on the session's watch, and
+    /// only the first: its segment is its cumulative, the board prints both,
+    /// and both read the same on passes far enough apart to settle. Every
+    /// other row has the row above it to answer to (`board_vouches`); the
+    /// first has only the total, which stood at it when it finished and may
+    /// be an hour past it by the time the board is first read.
+    fn first_row_watched(&self, i: usize, cum: i64, total_ms: Option<i64>) -> bool {
+        i == 0
+            && self.slots[0].on_watch
+            && self.whole_event_watched()
+            && total_ms.is_some_and(|t| cum <= t + FIRST_READING_AHEAD_MS)
+            && self.slots[0]
+                .segment_votes
+                .iter()
+                .any(|((c, s), v)| *c == cum && settled(v) && (s - cum).abs() <= 1_000)
     }
 
     /// The games the seeded cumulatives were filed under (`db::marathon_filed`).
@@ -1480,6 +1564,19 @@ impl Marathon {
             let legible: Vec<&str> = legible.iter().map(String::as_str).collect();
             self.roster = self.rosters.identify(&legible);
         }
+        // A board without comparisons, read by a session that has watched the
+        // event from its start: every time on it is a game finished on that
+        // watch. A comparison board shows itself by the rows he has not
+        // reached, whose times stand ahead of the total, and one such row —
+        // or a total that did not read — leaves the pass to the rules below.
+        self.pass_on_watch = self.whole_event_watched()
+            && total_ms.is_some_and(|t| {
+                board
+                    .rows
+                    .iter()
+                    .filter_map(|r| read_cells(r).cumulative_ms)
+                    .all(|c| c <= t + FIRST_READING_AHEAD_MS)
+            });
         let (alignment, superseded) = self.align(&board.rows);
         // A slot a row has moved away from, never having had a time: the row
         // that stands there now takes it fresh.
@@ -1814,6 +1911,16 @@ impl Marathon {
                     .is_some_and(|t| (c - t).abs() <= 1_000)
             });
         let under = under && !run_ended_here;
+        // Carrying its time at first sight, in a session that has watched the
+        // event since the total stood at zero, on a board with nothing ahead
+        // of the clock: finished on this session's watch, however long ago
+        // (`watched_from`). Judged as a completion like any other; what
+        // vouches for it is the row above once that is filed, and for the
+        // first row its own two columns (`first_row_watched`).
+        let on_watch = self.pass_on_watch
+            && !already
+            && observed.is_some_and(|c| total_ms.is_some_and(|t| c <= t + FIRST_READING_AHEAD_MS));
+        let watched_from = self.watched_from_ms;
         let slot = &mut self.slots[i];
         // A row under the runner's shows its comparison, however it reads
         // this pass: the reading feeds the baseline and nothing else, and
@@ -1857,8 +1964,19 @@ impl Marathon {
                 && ((alone && fresh && observed.is_some_and(just_finished))
                     || chained
                     || resumed_finish
-                    || run_ended_here)
+                    || run_ended_here
+                    || on_watch)
             {
+                if on_watch && !(alone && fresh && observed.is_some_and(just_finished)) {
+                    slot.on_watch = true;
+                    info!(
+                        "marathon row {}: carrying {} when first read, the total at {}; this session has watched the total since {}, so it finished on its watch",
+                        i + 1,
+                        observed.map_or("?".to_string(), crate::timeparse::format_ms_seconds),
+                        total_ms.map_or("?".to_string(), crate::timeparse::format_ms_seconds),
+                        watched_from.map_or("?".to_string(), crate::timeparse::format_ms_seconds),
+                    );
+                }
                 slot.baseline = Baseline::Empty;
             } else {
                 // The same time read with and without its hour digit is one
@@ -2009,7 +2127,8 @@ impl Marathon {
                         // either the marathon total, or the row's own two
                         // columns against the row above it.
                         && (self.total_agrees(i, *c, total_ms.or(self.ended_on(*c)))
-                            || self.board_vouches(i, *c))
+                            || self.board_vouches(i, *c)
+                            || self.first_row_watched(i, *c, total_ms))
                         // And no finish stands ahead of the clock where the row
                         // above anchors it with its comparison. The board's own
                         // arithmetic vouches for a comparison as readily as for a
@@ -2152,6 +2271,15 @@ impl Marathon {
                     self.unmatched += 1;
                 }
                 let as_read = (game != read).then_some(read);
+                // A row read late and filed on the session's watch ended
+                // when the total stood at it, not on this pass: dated back
+                // by as far as the total has run since. The pauses between
+                // games are not in that, so it is the latest the game can
+                // have ended, and minutes nearer than the pass.
+                let ended_at_ms = match total_ms {
+                    Some(t) if self.slots[i].on_watch => at_ms - (t - cum).max(0),
+                    _ => at_ms,
+                };
                 self.slots[i].recorded = Some(cum);
                 self.slots[i].recorded_at_ms = Some(at_ms);
                 self.known.push(cum);
@@ -2163,8 +2291,8 @@ impl Marathon {
                     category: self.category.clone(),
                     segment_ms,
                     cumulative_ms: cum,
-                    started_at_ms: at_ms - segment_ms,
-                    ended_at_ms: at_ms,
+                    started_at_ms: ended_at_ms - segment_ms,
+                    ended_at_ms,
                     segment_derived: derived,
                     backfilled: false,
                 });
@@ -3322,6 +3450,9 @@ fn event_number(title: &str) -> Option<u32> {
 pub struct Pass {
     pub at_ms: i64,
     pub total_ms: Option<i64>,
+    /// What the session's clock read when it began, as of this pass
+    /// (`Marathon::watched_from`); None where no timer log says.
+    pub watched_from_ms: Option<i64>,
     pub board: Board,
 }
 
@@ -3492,6 +3623,10 @@ pub fn replay_disrupted(cfg: &Config, passes: &[Pass], disrupt: Option<Disruptio
     let mut verdicts = [0u32; 3];
     let mut new_runs = 0usize;
     let mut floor_ms = i64::MIN;
+    // The session's clock goes with the process, and with the broadcast:
+    // after anything but a reconnect the bot's clock begins where it comes
+    // back, and what the log's one clock began at is not its to claim.
+    let mut clock_kept = true;
     let resume_ms = disrupt.and_then(|d| passes.get(d.at_pass).map(|p| p.at_ms + d.gap_ms));
     for (n, p) in passes.iter().enumerate() {
         if let Some(d) = disrupt.filter(|d| d.at_pass == n) {
@@ -3504,6 +3639,7 @@ pub fn replay_disrupted(cfg: &Config, passes: &[Pass], disrupt: Option<Disruptio
                 }
             }
             if d.kind != DisruptKind::Reconnect {
+                clock_kept = false;
                 // The process goes down and comes back, or the stream does.
                 // What it had in memory goes with it; the checkpoint and the
                 // database stay.
@@ -3649,6 +3785,7 @@ pub fn replay_disrupted(cfg: &Config, passes: &[Pass], disrupt: Option<Disruptio
             }
         }
         let Some(m) = state.as_mut() else { continue };
+        m.watched_from(p.watched_from_ms.filter(|_| clock_kept));
         for c in m.observe(&p.board, p.at_ms, p.total_ms) {
             recorded.push((c.cumulative_ms, c.game.clone(), c.ended_at_ms));
             out.push(c);
@@ -4465,6 +4602,127 @@ mod tests {
         for t in 0..6 {
             assert!(m.observe(&done, t * 60_000, total).is_empty());
         }
+    }
+
+    /// The board of 2927773950 as its first pane passes read it, thirteen
+    /// minutes after game 1 ended and seconds after game 2 did: two rows
+    /// carrying times, eight without, the total at 48:50.
+    fn first_read_late() -> Board {
+        let mut rows = vec![
+            row("Castlevania Ill", &["40:06", "40:06"]),
+            row("Duck Tales", &["8:40", "48:47"]),
+        ];
+        for name in ["Joumey to Silius", "Kabuki Quantum Fighter", "Metroid"] {
+            rows.push(row(name, &["-", "-"]));
+        }
+        board(Some("Arcathion #5"), rows)
+    }
+
+    /// What a tracker files of that board over its first minutes, told where
+    /// the session's clock began.
+    fn filed_late(watched_from: Option<i64>, m: &mut Marathon) -> Vec<(usize, i64, i64)> {
+        let mut out = Vec::new();
+        for n in 0..8 {
+            m.watched_from(watched_from);
+            let total = Some(48 * 60_000 + 50_000 + n * 30_000);
+            for c in m.observe(&first_read_late(), n * 30_000, total) {
+                out.push((c.slot, c.segment_ms, c.cumulative_ms));
+            }
+        }
+        out
+    }
+
+    /// The board is first read long after the first game ended, by a session
+    /// that has read the total off the timer since it stood at zero. Nothing
+    /// on that board was finished before the bot looked: both rows are filed,
+    /// the first on its own two columns with the total nine minutes past it.
+    #[test]
+    fn a_session_that_watched_from_zero_files_the_rows_it_first_reads_late() {
+        let (first, second) = (40 * 60_000 + 6_000, 48 * 60_000 + 47_000);
+        assert_eq!(
+            filed_late(Some(3_100), &mut tracker()),
+            vec![(0, first, first), (1, 8 * 60_000 + 40_000, second)]
+        );
+    }
+
+    /// The rule the replay starts at second 0 for still holds wherever the
+    /// session did not watch from the start: one that came to the event at
+    /// 38:20 (and nothing says the clock it follows is not a comparison's),
+    /// one with no word about its clock at all, and a tracker rebuilt over
+    /// what the broadcast has already filed. None of them files game 1.
+    #[test]
+    fn a_session_that_came_late_still_takes_what_it_finds_for_finished() {
+        let no_first = |filed: Vec<(usize, i64, i64)>| filed.iter().all(|f| f.0 != 0);
+        assert!(no_first(filed_late(
+            Some(38 * 60_000 + 20_000),
+            &mut tracker()
+        )));
+        assert!(no_first(filed_late(None, &mut tracker())));
+        let mut rebuilt = tracker();
+        rebuilt.seed(&[48 * 60_000 + 47_000]);
+        assert!(filed_late(Some(3_100), &mut rebuilt).is_empty());
+        let mut carried = tracker();
+        carried.resume(Arc::default(), &[]);
+        assert!(no_first(filed_late(Some(3_100), &mut carried)));
+    }
+
+    /// A board that arrives with its comparisons is not one whose times are
+    /// all finishes, whatever the session watched. Arcathlon #1 run again,
+    /// first read in the second game with him behind his pace: Batman shows
+    /// today's 13:58, Castlevania the comparison he has not beaten — behind
+    /// the clock, and two seconds from what the arithmetic above it wants —
+    /// and Ninja Gaiden a comparison the clock has not reached. That last
+    /// row is what says the board carries comparisons, and with it on the
+    /// pass every row is a baseline, as it always was.
+    #[test]
+    fn a_comparison_board_is_not_filed_off_its_first_reading() {
+        let mut m = tracker();
+        let compared = board(
+            Some("Arcathion"),
+            vec![
+                row("Batman", &["13:58", "13:58"]),
+                row("Castlevania", &["17:42", "31:38"]),
+                row("Ninja Gaiden", &["12:04", "43:42"]),
+            ],
+        );
+        for n in 0..8 {
+            m.watched_from(Some(0));
+            let total = Some(36 * 60_000 + n * 30_000);
+            let got = m.observe(&compared, n * 30_000, total);
+            assert!(got.is_empty(), "pass {n}: {got:?}");
+        }
+    }
+
+    /// The first row alone, as 2926878392's board stood for the half hour
+    /// before it was first read, on most passes with one of its two cells:
+    /// such a pass says nothing, and the row is filed once two passes that
+    /// read both have agreed, however far on the total is by then.
+    #[test]
+    fn the_first_row_read_late_waits_for_both_its_columns() {
+        let mut m = tracker();
+        let one = board(Some("Asrcathion #4"), vec![row("Astyanax", &["26:03"])]);
+        let both = board(
+            Some("Arcathion #4"),
+            vec![row("Astyanax", &["26:03", "26:03"])],
+        );
+        let mut out = Vec::new();
+        for (n, b) in [&one, &one, &both, &one, &one, &one, &both, &one]
+            .into_iter()
+            .enumerate()
+        {
+            let n = n as i64;
+            m.watched_from(Some(0));
+            out.extend(m.observe(b, n * 60_000, Some(56 * 60_000 + n * 60_000)));
+            assert_eq!(out.len(), usize::from(n >= 6), "pass {n}");
+        }
+        assert_eq!(out[0].cumulative_ms, 26 * 60_000 + 3_000);
+        assert_eq!(out[0].segment_ms, 26 * 60_000 + 3_000);
+        // Filed on the pass at 6:00 with the total at 1:02:00, and dated back
+        // by the 35:57 the total has run since the row's 26:03.
+        assert_eq!(
+            out[0].ended_at_ms,
+            6 * 60_000 - (62 * 60_000 - (26 * 60_000 + 3_000))
+        );
     }
 
     /// A row that was already finished when the board came into view, read
@@ -5298,6 +5556,7 @@ mod tests {
             .map(|p| Pass {
                 at_ms: p.t_ms,
                 total_ms: p.total_ms,
+                watched_from_ms: None,
                 board: Board {
                     title: p.title.clone(),
                     subtitle: None,
@@ -5596,6 +5855,7 @@ mod tests {
         let ng = |title: Option<&str>, rows: Vec<BoardRow>| Pass {
             at_ms: 0,
             total_ms: Some(700_000),
+            watched_from_ms: None,
             board: board(title, rows),
         };
         let mut passes = vec![
@@ -5736,6 +5996,7 @@ mod tests {
         let at = |n: i64, total: i64, rows: Vec<BoardRow>| Pass {
             at_ms: n * 60_000,
             total_ms: Some(total),
+            watched_from_ms: None,
             board: board(Some("Randomized Arcathion"), rows),
         };
         // The tracker settles on the first board and watches its first row
@@ -7574,6 +7835,7 @@ mod race_fixtures {
             .map(|p| Pass {
                 at_ms: p.t_ms,
                 total_ms: p.total_ms,
+                watched_from_ms: None,
                 board: Board {
                     title: p.title,
                     subtitle: None,
@@ -7731,6 +7993,7 @@ mod race_fixtures {
                 .map(|p| Pass {
                     at_ms: p.at_ms,
                     total_ms: p.total_ms,
+                    watched_from_ms: None,
                     board: Board {
                         title: title.map(str::to_string),
                         ..p.board.clone()
