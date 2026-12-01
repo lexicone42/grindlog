@@ -50,8 +50,9 @@ nohup.out
 
 # Marathon replay working set (scripts/replay-arcathlon.sh). ARCA_OUT names
 # the directory, so a second pass over the same broadcasts lands beside the
-# first rather than over it.
-/arcathlon-db*/
+# first rather than over it (arcathlon-db2, arcathlon-nov, ...), hence the
+# wide pattern.
+/arcathlon-*/
 /big20-db*/
 /big20-race-db*/
 
@@ -64,3 +65,7 @@ obs-live.jsonl.*
 # The race-day audit corpus (scripts/audit-race.sh): links to board logs
 race-audit/
 /reanalyse-db/
+# The nightly self-audit's replays (scripts/self-audit.sh, SELF_AUDIT_OUT):
+# per-VOD databases, board and obs logs and done.txt. Keep it: for VODs that
+# were never archived these logs are the only copy of the broadcast's reads.
+/self-audit/
