@@ -67,6 +67,11 @@ Layout of `src/`:
 - **CI denies warnings.** Before pushing, run what CI runs:
   `cargo fmt --all`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`, and `for f in scripts/*.sh; do bash -n "$f"; done`.
+  On the reference box run them in a worktree or with `CARGO_TARGET_DIR`
+  set: `cargo test --release` in the deployed checkout rebuilds
+  `target/release/ngtwitchtimer` without in-process OCR (an integration
+  test needs the binary), and the supervisor's next restart then dies on
+  "cannot execute tesseract" until `scripts/build-release.sh` is run again.
 - **`live.toml` is tracked** and read by the deployed binary, the site
   importer and the backfill workers. Config parsing rejects unknown fields,
   so a new field must ship in the binary first (`scripts/rollout.sh`) and be

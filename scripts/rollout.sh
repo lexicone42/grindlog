@@ -39,11 +39,22 @@ if [ "$allow_dirty" -eq 0 ]; then
   [ "$branch" = "main" ] || { echo "on $branch, not main — merge first (or --allow-dirty)" >&2; exit 1; }
   [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "uncommitted changes — commit or --allow-dirty" >&2; exit 1; }
 fi
-echo "== building $(git rev-parse --short HEAD) on $branch"
+echo "== tests ($(git rev-parse --short HEAD) on $branch)"
+# The tests run in a target directory of their own. An integration test
+# (tests/site_scripts.rs) makes cargo build the binary too, with the test
+# run's plain flags, and in the shared directory that replaced the production
+# binary with one that has no in-process OCR: the rollout of 2026-12-01 then
+# restarted the bot onto a build that exits with "cannot execute tesseract",
+# and the supervisor looped on it until the binary was built again.
+CARGO_TARGET_DIR=target/rollout-tests cargo test --release 2>&1 | grep -E 'test result|FAILED|panicked' | head -5
+CARGO_TARGET_DIR=target/rollout-tests cargo test --release >/dev/null 2>&1 || { echo "tests failed; not rolling out" >&2; exit 1; }
+echo "== building"
 ./scripts/build-release.sh | tail -1
-echo "== tests"
-cargo test --release 2>&1 | grep -E 'test result|FAILED|panicked' | head -5
-cargo test --release >/dev/null 2>&1 || { echo "tests failed; not rolling out" >&2; exit 1; }
+# What is about to be started has to be the build just made: if the OCR
+# toolchain is staged, the binary must be linked against it.
+if [ -f "${OCR_DEV:-$HOME/.local/opt/ocr-dev}/rt/libtesseract.so.5" ] && ! ldd target/release/ngtwitchtimer | grep -q libtesseract; then
+  echo "target/release/ngtwitchtimer is not linked against libtesseract; not rolling out" >&2; exit 1
+fi
 # Smoke replay: a pinned local window unless given. Twitch keeps a VOD for
 # about 60 days and the newest VOD session holding Ninja Gaiden runs aged out
 # in November 2026, after the streamer moved to other games: the default then
