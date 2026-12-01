@@ -306,7 +306,14 @@ category = "Any%"
                                 #   category. A header that matches this game or
                                 #   a fragment of it, names a [[games]] alias,
                                 #   reads as a category, or stands over fewer
-                                #   than two split rows never becomes a game
+                                #   than two split rows never becomes a game.
+                                #   A header that reads as a clipped or
+                                #   damaged form of a game the build knows
+                                #   (the rosters, assets/games.toml, and the
+                                #   database's well-evidenced names) is filed
+                                #   under that game's own spelling; a game he
+                                #   starts playing whose header reads badly
+                                #   wants a line in assets/games.toml
 # other_category = "Other"      # the category a "track" run is filed under when
                                 #   the roster that named the game gives none.
                                 #   An event may carry its own (`category` in

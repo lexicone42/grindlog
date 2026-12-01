@@ -1379,21 +1379,34 @@ pub async fn known_categories(pool: &SqlitePool) -> Result<Vec<(String, i64)>> {
     .await?)
 }
 
-/// The games the database holds runs of besides the tracked one, by name:
-/// what a title vote (`follow_title = "any"`) spells a game it settles on
-/// the way it was filed before, so one game keeps one history.
-pub async fn other_game_names(
+/// The games the database holds runs of besides the tracked one, each with
+/// what speaks for the name: its runs, the broadcasts they span and how
+/// many finished. What `known::Known::admit` decides on — a title vote
+/// (`follow_title = "any"`) spells a game the way it was filed before only
+/// when the name has earned it, so a damaged header filed once is not a
+/// spelling every later one is measured against.
+pub async fn game_evidence(
     pool: &SqlitePool,
     game: &str,
     category: &str,
-) -> Result<Vec<String>> {
-    Ok(sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT game FROM runs WHERE NOT (game = ? AND category = ?) ORDER BY game",
+) -> Result<Vec<crate::known::Evidence>> {
+    Ok(sqlx::query_as::<_, (String, i64, i64, i64)>(
+        "SELECT game, COUNT(*), COUNT(DISTINCT session_id), \
+                COALESCE(SUM(outcome = 'finished'), 0) \
+         FROM runs WHERE NOT (game = ? AND category = ?) GROUP BY game ORDER BY game",
     )
     .bind(game)
     .bind(category)
     .fetch_all(pool)
-    .await?)
+    .await?
+    .into_iter()
+    .map(|(name, runs, sessions, finished)| crate::known::Evidence {
+        name,
+        runs,
+        sessions,
+        finished,
+    })
+    .collect())
 }
 
 #[cfg(test)]
@@ -1429,6 +1442,31 @@ mod tests {
             session_id: None,
             ls_attempt: None,
         }
+    }
+
+    /// What speaks for a name: its runs, the broadcasts they span and how
+    /// many finished, the tracked game left out.
+    #[tokio::test]
+    async fn a_games_evidence_is_its_runs_broadcasts_and_finishes() {
+        let (_dir, pool) = test_pool().await;
+        let rows = [
+            ("Kid Icarus", 1, Some(600_000)),
+            ("Kid Icarus", 1, None),
+            ("Kid Icarus", 2, None),
+            ("Kus Icarus", 2, None),
+            ("smb", 1, Some(295_000)),
+        ];
+        for (i, (game, session, final_ms)) in rows.into_iter().enumerate() {
+            let mut r = run(game, i as i64 + 1, 1000 * i as i64, final_ms);
+            r.session_id = Some(session);
+            insert_run(&pool, r).await.unwrap();
+        }
+        let ev = game_evidence(&pool, "smb", "Any%").await.unwrap();
+        let got: Vec<_> = ev
+            .iter()
+            .map(|e| (e.name.as_str(), e.runs, e.sessions, e.finished))
+            .collect();
+        assert_eq!(got, vec![("Kid Icarus", 3, 2, 1), ("Kus Icarus", 1, 1, 0)]);
     }
 
     /// A season starts over: the best since its first day is not the best
