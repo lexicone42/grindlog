@@ -54,6 +54,9 @@ q() { sqlite3 -cmd '.timeout 10000' "$1" "$2"; }
 
 for id in "${ids[@]}"; do
   src="$ARCA_OUT/vod-$id.db"
+  # ATTACH wants a path that does not depend on where sqlite3 was started;
+  # ARCA_OUT may be given absolute (a scratch directory) or from the repo root.
+  case $src in /*) abs=$src;; *) abs=$(pwd)/$src;; esac
   [ -f "$src" ] || { echo "!!! $src is missing — replay it first (scripts/replay-arcathlon.sh $id)" >&2; exit 1; }
   open=$(q "$src" "SELECT COUNT(*) FROM sessions WHERE ended_at_ms IS NULL")
   [ "$open" = 0 ] || { echo "!!! $src still has an open session; the replay did not finish" >&2; exit 2; }
@@ -98,7 +101,7 @@ for id in "${ids[@]}"; do
   # no run of another category — the ones it wrote itself, and the empty
   # ones a half-finished import left.
   q "$LIVE" "
-    ATTACH DATABASE '$(pwd)/$src' AS src;
+    ATTACH DATABASE '$abs' AS src;
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE mine AS
       SELECT s.id FROM sessions s

@@ -346,6 +346,19 @@ impl Rosters {
         v
     }
 
+    /// Every event of the file is dated and has been run by `at_ms` (unix
+    /// ms): from the day after the latest `date`, in UTC. A file of undated
+    /// events (an Arcathlon's: it happens when he says so) is never over.
+    pub fn over(&self, at_ms: i64) -> bool {
+        !self.events.is_empty()
+            && self.events.iter().all(|e| {
+                e.date
+                    .as_deref()
+                    .and_then(day_after_ms)
+                    .is_some_and(|end| at_ms >= end)
+            })
+    }
+
     /// Where the event's rules are published, and the day it is run.
     pub fn event_source(&self, event: usize) -> (Option<&str>, Option<&str>) {
         match self.events.get(event) {
@@ -934,14 +947,79 @@ pub fn race_over(at_ms: i64) -> bool {
     let Some(date) = r.event_source(*e).1 else {
         return false;
     };
-    let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
-        return false;
-    };
+    day_after_ms(date).is_some_and(|end| at_ms >= end)
+}
+
+/// Midnight UTC after a `YYYY-MM-DD` date, in unix ms: when an event run on
+/// that day is over.
+fn day_after_ms(date: &str) -> Option<i64> {
+    let d = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     let next = d.succ_opt().unwrap_or(d);
-    let end_ms = next
-        .and_hms_opt(0, 0, 0)
-        .map(|t| t.and_utc().timestamp_millis());
-    end_ms.is_some_and(|end| at_ms >= end)
+    next.and_hms_opt(0, 0, 0)
+        .map(|t| t.and_utc().timestamp_millis())
+}
+
+/// What the pane's header reads on a board of the shipped events:
+/// "Arcathlon", "Arcathlon #6", "Randomized Arcathlon", and what OCR makes of
+/// them ("Arcathion", "Areathion"; on the 1080p board the second word falls
+/// under the confidence gate and only "Randomized" is read; a crop that
+/// starts inside the pane clips it to "athion", "thion #2", "thlon #2").
+/// Lowercase fragments, matched like a `[[games]]` entry's `match` list, a
+/// word within a fifth of its length in edits counting.
+///
+/// Here and not in assets/arcathlon-rosters.toml, which is where they were
+/// first written: the rosters are compiled in, so a new wording needs a
+/// rebuild either way, and the file is also read from disk, strictly
+/// (`deny_unknown_fields`), by whatever binary `replay-arcathlon.sh` and
+/// `audit-arcathlon.sh` are handed. A key the deployed build does not know
+/// would have stopped both between a merge and the rollout after it.
+const EVENT_TITLES: [&str; 4] = ["arcath", "randomized", "athlon", "thlon"];
+
+/// Does a header read as the title of a board of one of the shipped events
+/// ("Arcathlon #6", "Randomized Areathion")? [`EVENT_TITLES`].
+pub fn event_title(read: &str) -> bool {
+    let norm = crate::board::normalise_title(read);
+    EVENT_TITLES
+        .iter()
+        .any(|m| crate::board::word_matches(&norm, m))
+}
+
+/// The shipped game a board ROW names, when it carries a name: five letters
+/// at least, the bar `marathon::classify` sets for recognising a board by
+/// its rows (the matcher's leniency is for a row of a board already known;
+/// three-letter fragments of a Crystalis pane's rows named three games).
+pub fn row_game(read: &str) -> Option<String> {
+    if read.chars().filter(|c| c.is_alphabetic()).count() < 5 {
+        return None;
+    }
+    let (_, pool) = SHIPPED.get_or_init(|| (big20(), bundled_all()));
+    pool.iter()
+        .find_map(|r| r.canonical(read).map(str::to_string))
+}
+
+/// Do a header's two lines read as two shipped games? A header is a game
+/// and its category; two games there are the last two rows of an event
+/// board under crops that sit low on it ("Rygar" over "TMNT"). Either both
+/// lines name a game against the whole pool, on a row's terms, or they are
+/// two different games of ONE event by the wide net an event's own rows are
+/// read with, where "TMNT" is that event's one TMNT and "inch Out" its
+/// Punch Out. The title has to carry four letters and the second line three.
+pub fn header_pair(title: &str, subtitle: &str) -> bool {
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphabetic()).count();
+    if letters(title) < 4 || letters(subtitle) < 3 {
+        return false;
+    }
+    if row_game(title).is_some() && row_game(subtitle).is_some() {
+        return true;
+    }
+    let (_, pool) = SHIPPED.get_or_init(|| (big20(), bundled_all()));
+    pool.iter().any(|r| {
+        (0..r.events.len()).any(|e| {
+            r.assign(Some(e), &[Some(title), Some(subtitle)])
+                .iter()
+                .all(|g| g.is_some())
+        })
+    })
 }
 
 /// Every goal the race lists, by spelling: a header that reads as one of
@@ -1032,13 +1110,57 @@ mod tests {
         r.assign(event, &read)
     }
 
-    /// The file the deployment ships is nine events of ten distinct games.
+    /// The file the deployment ships is ten events of ten distinct games:
+    /// the nine of the summer and #10, new in November.
     #[test]
-    fn the_shipped_rosters_are_ninety_games_in_nine_events() {
+    fn the_shipped_rosters_are_a_hundred_games_in_ten_events() {
         let r = shipped();
-        assert_eq!(r.size(), (9, 90));
+        assert_eq!(r.size(), (10, 100));
         for e in &r.events {
             assert_eq!(e.games.len(), 10, "event {} is not ten games", e.name);
+        }
+    }
+
+    /// Arcathlon #10 as the live layouts read its board on 2026-11-24 (the
+    /// commonest reading of each row in that broadcast's board log, the first
+    /// letters clipped by the crop): the board is #10, and every row folds
+    /// onto the name the board prints.
+    #[test]
+    fn the_november_board_is_event_ten() {
+        let r = shipped();
+        let read = [
+            "slifomia Raisins",
+            "ster\u{2019}s Quest",
+            "argoyle's Quest II",
+            "d Icarus",
+            "ini Putt",
+            "onster Party",
+            "Crystal",
+            "C. Pro-Am",
+            "tris",
+            "linvited",
+        ];
+        let e = r.identify(&read);
+        assert_eq!(e.map(|i| r.event_name(i)), Some("#10"));
+        assert_eq!(
+            all(&r, e, &read),
+            [
+                "California Raisins",
+                "Fester's Quest",
+                "Gargoyle's Quest II",
+                "Kid Icarus",
+                "Mini Putt",
+                "Monster Party",
+                "Moon Crystal",
+                "R.C. Pro-Am",
+                "Tetris",
+                "Uninvited",
+            ]
+            .map(Some)
+        );
+        // Read whole, off the replay's crop, each is itself in the pool too.
+        for g in ["Kid Icarus", "R.C. Pro-Am", "Gargoyle's Quest II", "Tetris"] {
+            assert_eq!(one(&r, None, g), Some(g));
         }
     }
 
@@ -1542,5 +1664,32 @@ board = ["Die Hard"]
 "#;
         let err = Rosters::parse(text).unwrap_err().to_string();
         assert!(err.contains("board spellings"), "{err}");
+    }
+
+    /// The shipped Arcathlon file is read from disk, strictly, by whatever
+    /// binary the replay and audit scripts are handed, and between a merge
+    /// and the rollout after it that is the build before. So the file keeps
+    /// to the keys every build since the rosters were written has known: a
+    /// top-level `titles` list stopped `replay-arcathlon.sh` and
+    /// `audit-arcathlon.sh` under the deployed build until this moved to
+    /// [`EVENT_TITLES`]. A new key ships in the binary first and in the file
+    /// after a rollout, like a field of `live.toml`.
+    #[test]
+    fn the_shipped_arcathlon_file_keeps_to_keys_an_older_build_reads() {
+        let file: toml::Table = include_str!("../assets/arcathlon-rosters.toml")
+            .parse()
+            .expect("toml");
+        assert_eq!(file.keys().collect::<Vec<_>>(), ["event"]);
+        for e in file["event"].as_array().expect("events") {
+            let keys: Vec<&String> = e.as_table().expect("an event").keys().collect();
+            assert!(
+                keys.iter().all(|k| ["name", "games"].contains(&k.as_str())),
+                "{keys:?}"
+            );
+        }
+        for t in ["Arcathlon #6", "Randomized Areathion", "thion #2"] {
+            assert!(event_title(t), "{t}");
+        }
+        assert!(!event_title("Ninja Gaiden (NES)"));
     }
 }

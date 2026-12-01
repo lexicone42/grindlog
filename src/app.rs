@@ -1162,6 +1162,7 @@ async fn probe_boards(
     cfg: &Config,
     current: Option<&marathon::Marathon>,
     pre: &PreprocessCfg,
+    at_ms: i64,
 ) -> Result<Option<(usize, Board, u8)>> {
     // Every threshold, and the best reading wins — by rows WITH NAMES first,
     // then rows: at 150 the race board gives eight rows off their time cells
@@ -1179,8 +1180,10 @@ async fn probe_boards(
         .chain(BOARD_PROBE_THRESHOLDS.iter().copied())
         .filter(|t| *t == pre.threshold || !BOARD_PROBE_THRESHOLDS.contains(&pre.threshold))
     {
-        if let Some((li, board)) =
-            probe_boards_at(ocr_engine, union_img, regs, cfg, current, pre, threshold).await?
+        if let Some((li, board)) = probe_boards_at(
+            ocr_engine, union_img, regs, cfg, current, pre, threshold, at_ms,
+        )
+        .await?
         {
             if best
                 .as_ref()
@@ -1193,6 +1196,7 @@ async fn probe_boards(
     Ok(best)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn probe_boards_at(
     ocr_engine: &mut OcrEngine,
     union_img: &GrayImage,
@@ -1201,6 +1205,7 @@ async fn probe_boards_at(
     current: Option<&marathon::Marathon>,
     pre: &PreprocessCfg,
     threshold: u8,
+    at_ms: i64,
 ) -> Result<Option<(usize, Board)>> {
     let pre2 = PreprocessCfg {
         upscale: PANE_UP,
@@ -1226,7 +1231,7 @@ async fn probe_boards_at(
             r.timer,
             board.rows.len(),
             board.title,
-            match marathon::classify(&board, cfg, current) {
+            match marathon::classify_at(&board, cfg, current, at_ms) {
                 marathon::Verdict::Board(a) => format!("board-mode {:?}", a.name),
                 marathon::Verdict::Other => "other".to_string(),
                 marathon::Verdict::Silent => "silent".to_string(),
@@ -1234,7 +1239,7 @@ async fn probe_boards_at(
         );
         if board.rows.len() < 3
             || !matches!(
-                marathon::classify(&board, cfg, current),
+                marathon::classify_at(&board, cfg, current, at_ms),
                 marathon::Verdict::Board(_)
             )
         {
@@ -1612,23 +1617,34 @@ fn apply_identity(
     // race's goal, and under `other_category` when no line has read within
     // the vote's memory. The roster says the race's date; before it, as
     // before.
+    //
+    // And under `any`, a game whose roster gives it no category at all (an
+    // Arcathlon's: the event has none to give) is filed under that line too,
+    // `other_category` only when none has read. Kid Icarus was not on a
+    // roster until Arcathlon #10 was, the vote named it and filed 43 runs
+    // under the "Any%" his pane prints; on the roster without this, the next
+    // one would have gone under "Other", a second history of the same runs.
     if let Some(g) = reading.named.clone() {
-        if let Some(goal) = crate::roster::race_goal_of(&g) {
-            if crate::roster::race_over(at_ms) {
-                let line = category
-                    .map(identity::display_category)
-                    .filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 3)
-                    .map(|l| {
-                        vote.note_category(&l);
-                        vote.settle_category(&l)
-                    })
-                    .or_else(|| vote.roster_line(at_ms).map(str::to_string));
-                reading.named_category = match line {
-                    Some(l) if identity::same_category(&l, &goal) => reading.named_category.take(),
-                    Some(l) => Some(l),
-                    None => Some(cfg.game.other_category.clone()),
-                };
-            }
+        let goal = crate::roster::race_goal_of(&g).filter(|_| crate::roster::race_over(at_ms));
+        let bare = reading.named_category.is_none()
+            && matches!(cfg.game.follow_title, crate::config::FollowTitle::Any);
+        if goal.is_some() || bare {
+            let line = category
+                .map(identity::display_category)
+                .filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+                .map(|l| {
+                    vote.note_category(&l);
+                    vote.settle_category(&l)
+                })
+                .or_else(|| vote.roster_line(at_ms).map(str::to_string));
+            reading.named_category = match (line, goal) {
+                (Some(l), Some(goal)) if identity::same_category(&l, &goal) => {
+                    reading.named_category.take()
+                }
+                (Some(l), _) => Some(l),
+                (None, Some(_)) => Some(cfg.game.other_category.clone()),
+                (None, None) => None,
+            };
         }
     }
     // The header reads as another game: not this one, and not a fragment of
@@ -2104,7 +2120,7 @@ async fn track_marathon(
     let held = state
         .as_ref()
         .or_else(|| keep.aside.as_ref().map(|a| &a.tracker));
-    match marathon::classify(board, cfg, held) {
+    match marathon::classify_at(board, cfg, held, at_ms) {
         marathon::Verdict::Silent => {}
         marathon::Verdict::Other => {
             *misses += 1;
@@ -2316,6 +2332,38 @@ async fn track_marathon(
     }
     file_completions(pool, session_id, health, at_ms, unmatched, completions).await;
     true
+}
+
+/// One pane pass for [`marathon::Untracked`]: is an event board up that no
+/// entry tracks by its rows? Said in the log and the session's events when
+/// one is taken up and when it is let go, because for as long as it stands
+/// the timer records nothing. A marathon being tracked is not asked.
+fn watch_untracked(
+    board: &Board,
+    cfg: &Config,
+    tracked: bool,
+    watch: &mut marathon::Untracked,
+    health: &mut db::SessionHealth,
+    at_ms: i64,
+) {
+    if tracked {
+        watch.clear();
+        return;
+    }
+    match watch.observe(marathon::sighting(board, cfg, at_ms)) {
+        Some(true) => {
+            info!(
+                "event board {:?}: a marathon nothing here tracks by its rows; its timer is the event's total and records nothing until the board goes",
+                board.title.as_deref().or(board.subtitle.as_deref())
+            );
+            health.event(at_ms, "event", "untracked event board up".to_string());
+        }
+        Some(false) => {
+            info!("event board gone; the timer records again");
+            health.event(at_ms, "event", "untracked event board gone".to_string());
+        }
+        None => {}
+    }
 }
 
 /// File what a pass, or the broadcast's end, returned: a run each, said in the
@@ -3120,6 +3168,10 @@ pub async fn run(cfg: Config) -> Result<()> {
     // yet being tracked: an event is taken up on several agreeing, the way
     // it is let go.
     let mut marathon_hits: u32 = 0;
+    // An event board no entry tracks by its rows (an Arcathlon, live): the
+    // timer is fed nothing while one is up, exactly as under a tracked one,
+    // and nothing is recorded at all. See `marathon::sighting`.
+    let mut untracked = marathon::Untracked::default();
     // While a marathon board is up the timer is the event's running total: it
     // never resets and finishing a game does not happen to it, so the run
     // state machine is fed nothing and records nothing. The board does the
@@ -3352,6 +3404,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 not_marathon = 0;
                 marathon_hits = 0;
                 marathon_active = false;
+                untracked.clear();
                 // The next broadcast's timer is a different clock; holding
                 // this one's last reading would cost the new one the few
                 // frames it takes to be believed.
@@ -3759,6 +3812,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     &cfg,
                     marathon.as_ref(),
                     &pre_splits,
+                    time_base.map(|b| b + t).unwrap_or_else(util::unix_ms),
                 )
                 .await
                 {
@@ -4244,6 +4298,14 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 &mut marathon_keep,
                             )
                             .await;
+                            watch_untracked(
+                                &board,
+                                &cfg,
+                                marathon_active,
+                                &mut untracked,
+                                &mut health,
+                                at_ms,
+                            );
                             // Reference times printed under the timer.
                             // Only off the tracked game's own board. These rows
                             // are its PB, Sum of Best and season best, they are
@@ -4268,7 +4330,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                                     .await;
                                 }
                             }
-                            if let Some(g) = geom.filter(|_| !lock.is_board()) {
+                            if let Some(g) =
+                                geom.filter(|_| !lock.is_board() && cfg.layout_search.measure_pane)
+                            {
                                 g.apply(&mut new_regs);
                                 let (ux, uy) = (new_regs.union.0, new_regs.union.1);
                                 let s = new_regs.splits.unwrap();
@@ -4620,7 +4684,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             current
                 .as_ref()
                 .is_some_and(|c| c.foreign.is_some() && !c.orphaned),
-            marathon_active,
+            marathon_active || untracked.in_force(),
             lock.is_board(),
         ) {
             parsed.map(Obs::Time).unwrap_or(Obs::Illegible)
@@ -4696,7 +4760,10 @@ pub async fn run(cfg: Config) -> Result<()> {
         // and the only event it has left in it is the tail of whatever was on
         // screen before — an attempt he abandoned by switching scenes. Drop
         // it, and the run with it: the board records this broadcast.
-        let mut events = if marathon_active {
+        //
+        // The same on an event board nobody tracks (`marathon::sighting`):
+        // the timer is its total there too, and nothing on it is a run.
+        let mut events = if marathon_active || untracked.in_force() {
             current = None;
             Vec::new()
         } else {
@@ -4966,7 +5033,9 @@ pub async fn run(cfg: Config) -> Result<()> {
             {
                 Ok((geom, readings, board, pane_words)) => {
                     passed_pane = Some(pane_words.clone());
-                    if let Some(g) = geom.filter(|_| !lock.is_board()) {
+                    if let Some(g) =
+                        geom.filter(|_| !lock.is_board() && cfg.layout_search.measure_pane)
+                    {
                         // Nothing new: the pane in force, read again (a lost
                         // counter — covered, or its row unread — is not
                         // news either). With the same pitch, a frame that
@@ -5151,6 +5220,14 @@ pub async fn run(cfg: Config) -> Result<()> {
                         &mut marathon_keep,
                     )
                     .await;
+                    watch_untracked(
+                        &board,
+                        &cfg,
+                        marathon_active,
+                        &mut untracked,
+                        &mut health,
+                        at_ms,
+                    );
                     // Tracked game only — see the note at the other reference
                     // loop; these persist as this game's global records.
                     for (kind, ms, _) in &readings.refs {
@@ -6463,6 +6540,7 @@ mod tests {
             drift_px: 24,
             step_px: 12,
             dark_frames_search: 30,
+            ..Default::default()
         });
         assert_eq!(offs.len(), 24);
         assert!(!offs.contains(&(0, 0)));
@@ -6475,7 +6553,8 @@ mod tests {
         assert!(drift_offsets(&LayoutSearchCfg {
             drift_px: 0,
             step_px: 12,
-            dark_frames_search: 30
+            dark_frames_search: 30,
+            ..Default::default()
         })
         .is_empty());
     }
@@ -6801,6 +6880,63 @@ mod tests {
         assert_eq!(
             pass(&mut vote, &mut id, &mut foreign, None, t + 70_000),
             Some("Any%".into())
+        );
+    }
+
+    /// A game a roster names without a category (an Arcathlon's game: the
+    /// event has none to give) is filed, under `any`, under the line read
+    /// under its header, and under `other_category` only when no line has
+    /// read. Kid Icarus went onto a roster with Arcathlon #10, after 43 runs
+    /// the vote had filed under the "Any%" his pane prints; the roster's
+    /// name must not move the next one to "Other". Under `track` it is
+    /// `other_category`, as it always was.
+    #[test]
+    fn a_roster_game_without_a_category_is_filed_under_the_panes_line() {
+        let mut cfg = Config::for_test_with_min_final(1);
+        cfg.game.name = "Ninja Gaiden (NES)".into();
+        cfg.game.category = "Any%".into();
+        cfg.game.other_category = "Other".into();
+        let case = |cfg: &Config, title: &str, sub: Option<&str>| {
+            let fp = identity::Fingerprint::of(cfg, None);
+            let mut vote = identity::TitleVote::default();
+            let mut id = identity::Identity::new(cfg);
+            let mut foreign = None;
+            for _ in 0..2 {
+                feed_pane_target(
+                    Some(title),
+                    sub,
+                    6,
+                    cfg,
+                    &fp,
+                    &mut id,
+                    &mut foreign,
+                    &mut vote,
+                );
+            }
+            foreign.map(|f| (f.game, f.category))
+        };
+        let filed = |g: &str, c: &str| Some((g.to_string(), c.to_string()));
+        cfg.game.follow_title = crate::config::FollowTitle::Any;
+        assert_eq!(
+            case(&cfg, "Kid Icarus", Some("Any%")),
+            filed("Kid Icarus", "Any%")
+        );
+        // The clipped header is the same game, by the roster.
+        assert_eq!(
+            case(&cfg, "ster\u{2019}s Quest", Some("NTSC Glitchless")),
+            filed("Fester's Quest", "NTSC Glitchless")
+        );
+        assert_eq!(case(&cfg, "Kid Icarus", None), filed("Kid Icarus", "Other"));
+        // A race game keeps the race's rule (the race's category before its
+        // date; `feed_pane_target` reads at time zero).
+        assert_eq!(
+            case(&cfg, "Mega Man 6", Some("Any%")),
+            filed("Mega Man 6", "Big 20 #23")
+        );
+        cfg.game.follow_title = crate::config::FollowTitle::Track;
+        assert_eq!(
+            case(&cfg, "Kid Icarus", Some("Any%")),
+            filed("Kid Icarus", "Other")
         );
     }
 

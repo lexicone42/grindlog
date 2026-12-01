@@ -166,6 +166,15 @@ pub struct LayoutSearchCfg {
     /// Dark frames on the locked layout before probing resumes (every layout
     /// at its configured position, plus nearby offsets).
     pub dark_frames_search: u32,
+    /// Measure where the split rows and the counter really are and read the
+    /// pane there (the default), or keep to the configured rectangles. The
+    /// measurement places the TIME columns, and a pane pass then reads those
+    /// and the timer: right for a run board, whose names nothing needs, and
+    /// wrong for a configuration whose `[splits]` crop is drawn round a whole
+    /// marathon board to read its names (`scripts/replay-arcathlon.sh`): the
+    /// first pass measured the columns, every later pass read the columns
+    /// alone, no row had a name and no board was ever recognised.
+    pub measure_pane: bool,
 }
 
 impl Default for LayoutSearchCfg {
@@ -174,6 +183,7 @@ impl Default for LayoutSearchCfg {
             drift_px: 36,
             step_px: 12,
             dark_frames_search: 30,
+            measure_pane: true,
         }
     }
 }
@@ -1280,6 +1290,23 @@ mod tests {
         let err = Config::load(&path).unwrap_err();
         assert!(err.to_string().contains("no/such/rosters.toml"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The pane is measured unless the configuration says its own rectangles
+    /// are the pane: the marathon replay's `[splits]` crop is the whole
+    /// board, and the measurement would narrow every later pass to its time
+    /// columns.
+    #[test]
+    fn measuring_the_pane_is_the_default_and_can_be_turned_off() {
+        let cfg = parse("[stream]\nchannel = \"x\"\n").unwrap();
+        assert!(cfg.layout_search.measure_pane);
+        let cfg = parse(
+            "[stream]\nchannel = \"x\"\n[layout_search]\ndrift_px = 0\nmeasure_pane = false\n",
+        )
+        .unwrap();
+        assert!(!cfg.layout_search.measure_pane);
+        assert_eq!(cfg.layout_search.drift_px, 0);
+        assert_eq!(cfg.layout_search.step_px, 12);
     }
 
     #[test]

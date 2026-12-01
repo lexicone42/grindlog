@@ -237,6 +237,13 @@ crop_h = 90
 # step_px = 12                  # offset grid step
 # dark_frames_search = 30       # unreadable frames before probing resumes
                                 #   (frames, not seconds: 15 s at fps = 2)
+# measure_pane = true           # measure where the split rows and the counter
+                                #   really are and read the pane there. false
+                                #   keeps every pane pass on the configured
+                                #   rectangles: for a configuration whose [splits]
+                                #   crop is drawn round a whole marathon board to
+                                #   read its names (scripts/replay-arcathlon.sh);
+                                #   the measurement places the time columns only
 
 [game]
 name = "Super Mario Bros."     # overridden by !setgame (persisted in the DB)
@@ -309,7 +316,10 @@ category = "Any%"
                                 #   marathon game he grinds alone. Either way it
                                 #   is the EVENT, not the goal: the pane says
                                 #   which game it is timing and never which
-                                #   category of it
+                                #   category of it. Under "any", a game whose
+                                #   roster gives no category (an Arcathlon's) is
+                                #   filed under the line read under its header
+                                #   first, and under this only when none reads
 # other_min_final_ms = 30000    # how long a "track" run must last for a frozen
                                 #   timer to count as a finish rather than a
                                 #   death. `min_final_ms` above is this game's

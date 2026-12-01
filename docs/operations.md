@@ -276,3 +276,45 @@ the crontab, and the reboot of 2026-11-27 came up with the clock hours off
 again (+30010 s, then +2401 s and +6600 s) before chronyd took it in hand,
 which points at the hardware clock as well. After a reboot or a system
 update, check `chronyc tracking`, and that chronyd is enabled at boot.
+## The nightly marathon import
+
+A marathon day is not recorded live at all (the board's timer is a running
+total; docs/marathons.md, *Live, a marathon records nothing*), so the log
+of such a morning shows `event board ... records nothing until the board
+goes` and then no runs until `event board gone`. That is the bot working.
+The games arrive the night after, by `scripts/import-marathons.sh --deploy`,
+which replays every VOD titled Arcathlon that it has not handled yet with
+`replay-arcathlon.sh`, checks the pass, rehearses the import on a copy of
+the database and then imports.
+
+**Its cron line (05:30) is in `scripts/crontab.example` commented out**, and
+`install-cron.sh` installs it as the comment it is. As of 2026-12-01 the
+script has been run on copies of the database only, from a pass replayed by
+hand (`--no-replay`): the replay step inside it and `--deploy` have never
+run. Before taking the `# ` off that line:
+
+1. roll out the build that carries it (`scripts/rollout.sh`);
+2. remove November's junk rows (the marathon totals the bot filed as runs
+   before it stood aside): the script refuses a marathon while the live
+   database holds runs of its own inside it, so that a day is never on the
+   site twice;
+3. run `scripts/import-marathons.sh --dry-run <id>` on one VOD, read
+   `logs/import-marathons.log`, then the same without `--dry-run` and with
+   `--deploy`, and look at the day on the site;
+4. uncomment the line and run `scripts/install-cron.sh`.
+
+One line per step goes to `logs/import-marathons.log`:
+
+    vod 2945411961: replay took 31 min: 10 row(s), 0 twice, 1 session(s) (0 open), board taken up 1x
+    vod 2945411961: audit: SUM 2945411961 #1 10/10 extra=0 misfiled=0 dup=0 unsettled=0 recorded=10
+    vod 2945411961: rehearsed on a copy: 10 row(s) land, nothing else moves
+    vod 2945411961: imported 10 game(s) of Arcathlon
+
+A failure (`NOT imported: <why>`) is alerted once through `notify.sh` and
+the VOD parked in `arcathlon-db/marathons-failed.txt`; look at
+`arcathlon-db/log-<id>.txt` and the board log, fix what was wrong (a scene
+the replay's crops no longer fit shows as a board never taken up, or rows
+missing: `locate` on a frame of the VOD), then `scripts/import-marathons.sh
+<id>`. What it has dealt with is in `arcathlon-db/marathons-done.txt`.
+Twitch keeps a VOD for sixty days, so a failure left alone that long is a
+marathon lost.

@@ -76,6 +76,9 @@ how every rule in this repository was found and tested.
   the per-frame observation log.
 - `scripts/replay-arcathlon.sh`, `replay-big20.sh` and the import scripts
   replay a whole board day from second 0 and land it in the live database.
+  `scripts/import-marathons.sh` does the Arcathlon half of that from cron:
+  the live bot records nothing on a marathon board, and the night after the
+  broadcast is replayed, checked, rehearsed on a copy and imported.
 - `ngtwitchtimer audit --dir` drives the marathon tracker over a recorded
   board log in a second; `NG_MARATHON_TRACE=<row>` prints every guard's
   answer for a row.

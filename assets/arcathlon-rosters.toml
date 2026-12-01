@@ -20,6 +20,7 @@
 # streamer's event is another file. Point a board-mode `[[games]]` entry at
 # one with `roster = "assets/arcathlon-rosters.toml"`.
 #
+# #1 to #9 (#10 is of November and has its own note where it is listed).
 # These ninety are read off 38 replayed broadcasts, July 9 to August 28 2026 —
 # four full cycles of his nine numbered events, so each name is a vote across
 # cycles rather than one reading. Names are spelled as the board prints them,
@@ -177,6 +178,29 @@ games = [
   "River City Ransom",
   "Rockin' Kats",
   "Strider",
+]
+
+[[event]]
+name = "#10"
+# New in November 2026 ("Arcathlon #10", first run 2026-11-24, VOD
+# 2939516301) and not one of the ninety the notes above count: read off the
+# board at source resolution two hours in, and against 2,000 rows of that
+# broadcast's board log, whose readings are these names with the first
+# letter or two clipped ("onster Party", "ini Putt", "C. Pro-Am"). Board
+# order, which is alphabetical. Four of the ten are also in the Big 20's
+# race (assets/big20-roster.toml: Mini Putt, Monster Party, Moon Crystal,
+# Uninvited), which is a different file and a different event.
+games = [
+  "California Raisins",
+  "Fester's Quest",
+  "Gargoyle's Quest II",
+  "Kid Icarus",
+  "Mini Putt",
+  "Monster Party",
+  "Moon Crystal",
+  "R.C. Pro-Am",
+  "Tetris",
+  "Uninvited",
 ]
 
 # Names worth an eye, and why they are spelled the way they are:
