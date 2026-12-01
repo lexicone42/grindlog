@@ -27,10 +27,17 @@
          practice for this race, so it sits in its own column and is never
          added to the other.
 
+     After the race (`over`: the race's date has passed) it is the race's
+     results page: the result first, then the practice that led to it, cut
+     at race day — the report leaves out everything filed after it, and the
+     page keeps the race day's own segments out of the practice figures. A
+     race column joins the table. Before the date it is the prep page.
+
      The page names games, never the streamer. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0e14'/%3E%3Crect x='2' y='6' width='12' height='4' rx='1' fill='%233987e5'/%3E%3Crect x='4' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3Crect x='10' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Martian+Mono:wght@400;600&display=swap">
 <style>
   :root {
@@ -117,6 +124,12 @@
   th.last, td.last { padding-right: 0; white-space: nowrap; }
   th.game, td.game { padding-right: 18px; white-space: nowrap; }
   td.game .goal { display: block; }
+  /* On a phone the game's name wraps rather than push the columns after it
+     (the race's own time first) out of the card's sight. */
+  @media (max-width: 520px) {
+    th.game, td.game { white-space: normal; min-width: 8em; padding-right: 10px; }
+    th.num, td.num { padding-right: 10px; }
+  }
   td.game a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--hairline); }
   td.game a:hover { color: var(--series); border-color: var(--series); }
   .tnum { font-family: "Martian Mono", monospace; font-variant-numeric: tabular-nums; font-size: 12.5px; }
@@ -172,6 +185,13 @@
   .pr-table .delta.ahead { color: var(--ahead); }
   .tag { display: inline-block; font-family: "Silkscreen", monospace; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: var(--gold); border: 1px solid var(--gold); border-radius: 3px; padding: 1px 5px; margin-left: 6px; vertical-align: middle; }
   .pr-note { color: var(--muted); font-size: 12px; margin: 12px 0 0; }
+  /* The result, once the race is run: the figure, and what it is set against. */
+  .result { border-left: 3px solid var(--gold); margin: 0 0 8px; }
+  .result .lbl { color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+  .result .sum { font-family: "Martian Mono", monospace; font-size: 30px; font-weight: 600; color: var(--gold); font-variant-numeric: tabular-nums; line-height: 1.2; margin: 4px 0; }
+  .result .over { color: var(--ink2); font-size: 13px; }
+  .result .over b { color: var(--ink); font-family: "Martian Mono", monospace; font-size: 12.5px; }
+  .result .miss { color: var(--muted); font-size: 12px; margin-top: 6px; }
   footer { margin-top: 34px; color: var(--muted); font-size: 12px; }
 </style>
 
@@ -179,6 +199,8 @@
   <a class="back" href="/">&larr; all games</a>
   <h1 id="title"></h1>
   <p class="sub" id="sub"></p>
+  <section class="card result" id="result" hidden></section>
+  <h2 id="led-h" hidden>The practice that led to it</h2>
   <div class="strip" id="strip"></div>
   <div class="tiles" id="tiles"></div>
   <section class="card project" id="project" hidden></section>
@@ -225,6 +247,12 @@ const today = new Date(Date.now() + TZ);
 const daysAgo = ms => Math.floor((today - new Date(ms + TZ)) / 86400000);
 
 const games = D.games || [];
+// The race is run (its date has passed): a results page. The report has cut
+// everything after race day already; the race day's own rows are the race,
+// so the practice figures below stop the day before.
+const OVER = !!(D.over && D.date);
+const raceRun = (D.run_throughs || []).find(r => r.race) || null;
+const nameKey = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '');
 document.title = D.title;
 document.getElementById('title').textContent = D.title;
 
@@ -252,7 +280,10 @@ if (D.url) {
 // Per game, from its attempts in time order: the finishes, the best and
 // when it was set, the latest finish, and which finishes were a new best.
 for (const g of games) {
-  const runs = (g.runs || []).slice().sort((a, b) => a.t - b.t);
+  const runs = (g.runs || []).slice().sort((a, b) => a.t - b.t)
+    .filter(r => !OVER || r.day < D.date);
+  // Its segment in the race itself, once there is one.
+  g.raceSeg = raceRun ? (raceRun.segments || []).find(s => nameKey(s.game) === nameKey(g.game) && s.ms != null) || null : null;
   let best = null;
   for (const r of runs) {
     r.fin = r.o === 'finished' && r.ms != null;
@@ -271,10 +302,12 @@ for (const g of games) {
   // attempts on their own and the game's segment inside each full run
   // (`run`), one pool. Thirteen of the twenty were quicker inside a run
   // than in any attempt on their own.
-  g.att = runs.length || g.all_attempts || 0;
-  g.fin = fins.length || g.all_finished || 0;
-  g.bestMs = g.bestRun ? g.bestRun.ms : g.all_best_ms;
-  g.lastAt = runs.length ? runs[runs.length - 1].t : g.all_last_at_ms;
+  // (The report's pooled figures stand in only for a game with no log; after
+  // the race they include the race day, so they do not.)
+  g.att = runs.length || (OVER ? 0 : g.all_attempts || 0);
+  g.fin = fins.length || (OVER ? 0 : g.all_finished || 0);
+  g.bestMs = g.bestRun ? g.bestRun.ms : OVER ? null : g.all_best_ms;
+  g.lastAt = runs.length ? runs[runs.length - 1].t : OVER ? null : g.all_last_at_ms;
   g.ceilMs = g.bestMs;
   g.ceilInRun = !!(g.bestRun && g.bestRun.run);
   g.latestAny = g.latest;
@@ -317,7 +350,8 @@ const betweenOf = r => {
 // segment spans both, so the clock at the end and the time between games
 // are still his.
 const isComplete = r => (r.finished || r.games >= games.length) && r.reached_ms != null;
-const completeRuns = (D.run_throughs || []).filter(r => isComplete(r) && betweenOf(r) != null)
+// After the race, his practice runs only: the race is set against them.
+const completeRuns = (D.run_throughs || []).filter(r => isComplete(r) && betweenOf(r) != null && !(OVER && r.race))
   .sort((a, b) => a.started_at_ms - b.started_at_ms);
 const quickest = completeRuns.reduce((m, r) => (m == null || betweenOf(r) < betweenOf(m)) ? r : m, null);
 const latestRun = completeRuns.length ? completeRuns[completeRuns.length - 1] : null;
@@ -349,6 +383,42 @@ if (finished > 0) {
     fullRuns();
 }
 practiceRuns();
+if (OVER) result();
+
+// The race's result, first on the page once it is run: the clock at its last
+// game, and how that sits against the practice that led to it.
+function result() {
+  document.getElementById('led-h').hidden = false;
+  const el = document.getElementById('result');
+  el.hidden = false;
+  const when = new Date(D.date + 'T00:00:00Z').toLocaleDateString(undefined,
+    { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const sd = ms => (ms < 0 ? '−' : '+') + fmt(Math.abs(ms));
+  if (!raceRun) {
+    el.innerHTML = `<div class="lbl">The race · ${esc(when)}</div><div class="sum">—</div>` +
+      `<div class="over">Not recorded: the tracker has no run of the twenty on the race's date.</div>`;
+    return;
+  }
+  const done = isComplete(raceRun);
+  const segs = (raceRun.segments || []).filter(s => s.ms != null);
+  const inGame = segs.reduce((n, s) => n + s.ms, 0);
+  const between = betweenOf(raceRun);
+  const practice = (D.run_throughs || []).filter(r => !r.race && isComplete(r));
+  const bestPr = practice.length ? practice.reduce((m, r) => r.reached_ms < m.reached_ms ? r : m) : null;
+  const withBest = games.filter(g => g.ceilMs != null);
+  const sob = withBest.length === games.length ? withBest.reduce((n, g) => n + g.ceilMs, 0) + (bestBetween || 0) : null;
+  const same = (D.run_throughs || []).filter(x => x.day === raceRun.day).sort((a, b) => a.started_at_ms - b.started_at_ms);
+  const slug = raceRun.day + (same.indexOf(raceRun) > 0 ? `-${same.indexOf(raceRun) + 1}` : '');
+  const vs = [];
+  if (done && bestPr) vs.push(`his best practice run <b>${fmt(bestPr.reached_ms)}</b> (${esc(dshort(bestPr.started_at_ms))}), <b>${sd(raceRun.reached_ms - bestPr.reached_ms)}</b>`);
+  if (done && sob != null) vs.push(`his sum of bests <b>${fmt(sob)}</b>, <b>${sd(raceRun.reached_ms - sob)}</b>`);
+  el.innerHTML = `<div class="lbl">The race · ${esc(when)}</div>` +
+    `<div class="sum">${done ? fmt(raceRun.reached_ms) : `${raceRun.games} of ${games.length}`}</div>` +
+    `<div class="over">${done ? `${raceRun.games} of ${games.length} games, the clock at the last one` : `stopped at ${fmt(raceRun.reached_ms)} on the clock`}` +
+    (between != null ? ` · <b>${fmt(inGame)}</b> in the games, <b>${fmt(between)}</b> between them` : '') + `</div>` +
+    (vs.length ? `<div class="over">Against ${vs.join('; ')}</div>` : '') +
+    `<div class="miss"><a href="/big20/runs/${esc(slug)}/index.html">the race game by game</a> · <a href="/big20/runs/index.html">beside every practice run</a> · the race column below</div>`;
+}
 
 // His full runs of the race on its own board, newest first: how far each
 // got, over how many games. The whole race is the number that matters and
@@ -449,12 +519,22 @@ function practiceRuns() {
     const pts = rs.map((r, i) => ({ r, cx: x(i), cy: r.reached_ms != null ? y(r.reached_ms) : null }));
     const joined = pts.filter(p => p.r.complete);
     if (joined.length > 1) out += `<polyline class="join" points="${joined.map(p => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ')}"/>`;
-    for (const p of pts) {
+    // A date under every run ran together once there were twenty ("Sep 17Sep
+    // 18Sep 21…"): every k-th, counted back from the newest so it is always
+    // labelled, with room for a label between them — and the race always.
+    const gap = rs.length > 1 ? (W - L - R) / (rs.length - 1) : W;
+    const every = Math.max(1, Math.ceil(46 / gap));
+    const raceAt = rs.findIndex(r => r.race);
+    const labelled = (i, r) => r.race || ((rs.length - 1 - i) % every === 0
+      && (raceAt < 0 || Math.abs(raceAt - i) * gap >= 56));
+    for (const [i, p] of pts.entries()) {
       if (p.cy == null) continue;
       const cls = p.r.live ? 'run live' : p.r === best ? 'run best' : p.r.complete ? 'run' : 'run part';
       out += `<circle class="${cls}${p.r.race ? ' race' : ''}" cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="${p.r.race ? 6 : 4.5}"><title>${p.r.race ? 'the race, ' : ''}${esc(dshort(p.r.started_at_ms))}: ${p.r.games} of ${games.length}, ${fmt(p.r.reached_ms)}</title></circle>`;
       if (!p.r.complete) out += `<text class="tnum" x="${p.cx.toFixed(1)}" y="${(p.cy - 8).toFixed(1)}" text-anchor="middle">${p.r.games}/${games.length}</text>`;
-      out += `<text x="${p.cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(dshort(p.r.started_at_ms))}</text>`;
+      // The newest label ends at its point, so it stays inside the chart.
+      const anchor = rs.length > 1 && i === rs.length - 1 ? 'end' : 'middle';
+      if (labelled(i, p.r)) out += `<text x="${p.cx.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${p.r.race ? 'race · ' : ''}${esc(dshort(p.r.started_at_ms))}</text>`;
     }
     return out + '</svg>';
   }
@@ -513,29 +593,41 @@ const spark = g => {
 
 document.getElementById('grid').innerHTML =
   `<tr><th class="n">#</th><th class="game">Game</th>` +
+  (OVER ? `<th class="num">The race</th>` : '') +
   `<th class="num">Attempts</th><th class="num">Finished</th>` +
-  `<th class="num">Best</th><th class="num">Latest</th><th class="trend">Trend</th>` +
+  // After the race the race column takes the place of "Latest" (his latest
+  // finish going in matters less than what he ran on the day).
+  `<th class="num">Best</th>${OVER ? '' : '<th class="num">Latest</th>'}<th class="trend">Trend</th>` +
   `<th class="num">Full run</th><th class="num">Arcathlon</th><th class="num last">Last</th></tr>` +
   games.map(g => {
     const rate = g.att ? Math.round(100 * g.fin / g.att) : null;
     const ago = g.lastAt == null ? null : daysAgo(g.lastAt);
-    return `<tr class="${g.att > 0 ? '' : 'untouched'}">
+    // The race's time for it, against his practice best going in.
+    const rd = g.raceSeg && g.bestMs != null ? g.raceSeg.ms - g.bestMs : null;
+    const raceCell = !OVER ? '' : g.raceSeg
+      ? `<td class="num tnum${rd != null && rd < 0 ? ' best' : ''}">${fmt(g.raceSeg.ms)}${rd != null ? `<span class="when">${rd < 0 ? '−' : '+'}${fmt(Math.abs(rd))} vs best</span>` : ''}</td>`
+      : `<td class="num tnum none">—</td>`;
+    return `<tr class="${g.att > 0 || g.raceSeg ? '' : 'untouched'}">
     <td class="n tnum">${g.n}</td>
     <td class="game"><a href="/game/${slugOf(g.game)}/index.html">${esc(g.game)}</a><span class="goal">${esc(g.goal ?? '')}</span></td>
+    ${raceCell}
     <td class="num tnum">${g.att || '<span class="none">—</span>'}</td>
     <td class="num tnum">${g.fin ? `${g.fin} <span class="rate">${rate}%</span>` : '<span class="none">—</span>'}</td>
     <td class="num tnum${g.bestMs != null ? ' best' : ' none'}">${fmt(g.bestMs)}${g.bestRun ? `<span class="when">${esc(dshort(g.bestRun.t))}${g.bestRun.run ? ' · in a run' : ''}</span>` : ''}</td>
-    <td class="num tnum${g.latest ? '' : ' none'}">${g.latest ? fmt(g.latest.ms) : '—'}${g.latest && g.latest !== g.bestRun ? `<span class="when">+${fmt(g.latest.ms - g.bestMs)}</span>` : ''}</td>
+    ${OVER ? "" : `<td class="num tnum${g.latest ? '' : ' none'}">${g.latest ? fmt(g.latest.ms) : '—'}${g.latest && g.latest !== g.bestRun ? `<span class="when">+${fmt(g.latest.ms - g.bestMs)}</span>` : ''}</td>`}
     <td class="trend">${spark(g)}</td>
     <td class="num tnum${g.run_ms != null ? '' : ' none'}"
         title="${g.run_ms != null ? 'his best for it inside a full run, ' + esc(dshort(g.run_at_ms)) + (g.run_count > 1 ? ', of ' + g.run_count : '') : ''}">${fmt(g.run_ms)}${g.run_ms != null ? `<span class="when">${esc(dshort(g.run_at_ms))}</span>` : ''}</td>
     <td class="num tnum${g.marathon_ms != null ? '' : ' none'}"
         title="${g.marathon_ms != null ? 'in an Arcathlon, ' + esc(dshort(g.marathon_at_ms)) : ''}">${fmt(g.marathon_ms)}</td>
-    <td class="num last tnum ${g.lastAt == null ? 'none' : ago > 6 ? 'stale' : ''}">${
-      g.lastAt == null ? '—' : ago === 0 ? 'today' : ago === 1 ? 'yesterday' : `${ago}d ago`}</td>
+    <td class="num last tnum ${g.lastAt == null ? 'none' : !OVER && ago > 6 ? 'stale' : ''}">${
+      g.lastAt == null ? '—' : OVER ? esc(dshort(g.lastAt))
+        : ago === 0 ? 'today' : ago === 1 ? 'yesterday' : `${ago}d ago`}</td>
   </tr>`; }).join('');
 
-document.getElementById('note').textContent = tried === 0
+document.getElementById('note').textContent = OVER
+  ? 'The race is his time for each game in the race itself, against his best for it going in. Attempts, finishes and bests are his practice up to the day before the race; each game links to every attempt. In the trend, a point is a finish (green when it set a new best) and a tick is a reset, as far as the timer got. Full run is his best for the game inside a run of the whole race, the race included. The Arcathlon column is his time for the same game in one of his marathons — a real time, but not practice for this list. Last is the last day he practised it before the race.'
+  : tried === 0
   ? 'Nothing recorded yet. Practice runs are recorded once the tracker is following the board he is timing; his marathon times for these games are shown where he has them.'
   : 'Attempts and finishes are his own practice for this race; each game links to every attempt. Latest is his most recent finish and how far off his best it was. In the trend, a point is a finish (green when it set a new best) and a tick is a reset, as far as the timer got. Full run is his best for the game inside a run of the whole race on its own board. The Arcathlon column is his time for the same game in one of his marathons — a real time, but not practice for this list, so it is never added to the rest.';
 

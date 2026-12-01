@@ -37,8 +37,9 @@ record semantics are all configuration.
   cumulatives that agree across passes, the board's own arithmetic as the
   check on every row, rows placed by the roster's order, and the previous
   run's times told apart from today's. The site gets a page per event and,
-  for the race, a prep dashboard (`/big20/`) and a run-by-run comparison
-  (`/big20/runs/`). See [docs/marathons.md](docs/marathons.md).
+  for the race, a page (`/big20/`) that was a prep dashboard until race day
+  and is its results page since (the result first, then the practice that
+  led to it), and a run-by-run comparison (`/big20/runs/`). See [docs/marathons.md](docs/marathons.md).
 
 Rust, no Python in the toolchain. The bot shells out only to `ffmpeg` and
 `tesseract`; the scripts also use `sqlite3`, `curl`, `jq`, `flock` and the
@@ -123,8 +124,8 @@ deploy:
 | file | size | what |
 |---|---|---|
 | `latest.json` | ~4 KB | the grind in one document — start here |
-| `summary.json` | ~35 KB | every aggregate the site shows, no per-run rows |
-| `report.json` | ~1 MB | every run, split and session |
+| `summary.json` | ~800 KB | every aggregate the site shows, no per-run rows |
+| `report.json` | ~7 MB | every run, split and session |
 | `manifest.json` + `days/<date>.json` | — | per-day feed, for fetching only what changed |
 
 `/llms.txt` is the entry point for assistants;

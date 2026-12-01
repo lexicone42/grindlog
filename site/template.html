@@ -141,6 +141,9 @@
 
   /* ---------- layout grid ---------- */
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  /* A grid item is as wide as its widest table by default, which pushed the
+     Gold splits and Sessions cards 4px past a 390px screen. */
+  .grid2 > * { min-width: 0; overflow-x: auto; }
   @media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } }
   section.card h2 { font-size: 15px; font-weight: 600; margin: 0; }
   .subnote { color: var(--muted); font-size: 12.5px; margin: 2px 0 16px; }
@@ -190,6 +193,9 @@
        text-transform: uppercase; letter-spacing: .06em; padding: 0 10px 8px 0; }
   td { padding: 7px 10px 7px 0; border-top: 1px solid var(--hairline); }
   td.num, th.num { text-align: right; padding-right: 0; }
+  /* Right-aligned numbers side by side need a gap of their own: with no
+     padding on either side "11:02.0" and "37/204" read as one figure. */
+  td.num + td.num, th.num + th.num { padding-left: 12px; }
   .tnum { font-family: "Martian Mono", monospace; font-variant-numeric: tabular-nums; font-size: 12.5px; }
   .gold-t { color: var(--gold); font-weight: 600; }
   .pill { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; }
@@ -275,6 +281,14 @@
   .ogwrap { max-height: 460px; overflow-y: auto; overflow-x: auto; }
   .ogwrap th { position: sticky; top: 0; background: var(--card); z-index: 1; }
   .og-cat { color: var(--muted); font-size: 12px; }
+  /* On a phone the BY GAME table drops its category column and says the
+     category under the game's name, so the times and the last date fit. */
+  .og-cat-in { display: none; }
+  #other-table td.num { white-space: nowrap; }
+  @media (max-width: 520px) {
+    #other-table .og-catcol { display: none; }
+    #other-table .og-cat-in { display: block; }
+  }
   .ogtabs { display: inline-flex; gap: 6px; }
   .ogtab { background: none; cursor: pointer; font-family: inherit; }
   .ogtab.on { color: var(--ink); border-color: var(--series); }
@@ -481,9 +495,10 @@ const D = JSON.parse(document.getElementById('data').textContent);
 /* Seasons. He resets his splits file every few months, and the record to
    beat, the record progression and the golds start over with it. The page
    shows one season of those at a time, the season in force unless the
-   address says otherwise (?season=1, ?season=all), and the daily log lists
-   that season's days; attempts, streaks and the death chart are of every
-   run either way. */
+   address says otherwise (?season=1, ?season=all): every card about the
+   tracked game below is of that season's runs (the daily log, the attempt
+   tiles, the death chart, the daily grind, the hours), and "all" is every
+   run. */
 const SEASONS = D.seasons || [];
 const seasonOf = ms => SEASONS.find(s =>
   (s.start_ms == null || ms >= s.start_ms) && (s.end_ms == null || ms < s.end_ms));
@@ -514,9 +529,20 @@ let VIEW = null, VIEW_ALL = false;
   D.golds = VIEW.golds;
   D.baseline_best_ms = VIEW.baseline_best_ms;
   D.finishes = (D.finishes || []).filter(f => seasonOf(f.started_at_ms) === VIEW);
-  // His own sum of best is read off the layout now: the current season's.
-  if (VIEW !== SEASONS[SEASONS.length - 1]) D.ls_sob_ms = null;
+  // The attempt tiles, the death chart and the survival funnel of this
+  // season's runs (the report computes them per season); the daily grind,
+  // the hours chart and the hours tracked are cut to it below (IN_VIEW).
+  if (VIEW.streaks) D.streaks = VIEW.streaks;
+  if (VIEW.death_chart) D.death_chart = VIEW.death_chart;
+  if (VIEW.survival) D.survival = VIEW.survival;
+  D.daily = (D.daily || []).filter(d => IN_VIEW(Date.parse(d.day + 'T12:00:00Z') - (D.day_offset_minutes || 0) * 60000));
+  // His own sum of best read off the layout, under the season it was read
+  // in; a report without that says it is the current season's.
+  if ('ls_sob_ms' in VIEW) D.ls_sob_ms = VIEW.ls_sob_ms;
+  else if (VIEW !== SEASONS[SEASONS.length - 1]) D.ls_sob_ms = null;
 })();
+// Whether an instant is in the season on show (always, with none or all).
+function IN_VIEW(ms) { return !VIEW || seasonOf(ms) === VIEW; }
 
 const fmt = ms => {
   if (ms == null) return '—';
@@ -535,6 +561,12 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g,
 // two must stay in step or every game link is a 404.
 const slugOf = g => String(g).toLowerCase().replace(/[^a-z0-9]+/g, '-')
   .replace(/^-/, '').replace(/-$/, '');
+// Which other games have a page and a row, and under which categories: the
+// report's `listed_games` (a roster name, a marathon finish, or finishes on
+// two days). A report without it lists everything, as before.
+const LISTED = D.listed_games || null;
+const hasPage = g => !LISTED || Object.prototype.hasOwnProperty.call(LISTED, g);
+const listedRow = s => !LISTED || (hasPage(s.game) && LISTED[s.game].includes(s.category));
 // Every time on this page is the streamer's local time, whoever is reading:
 // shift by the recording machine's offset and format in UTC.
 const TZ = (D.day_offset_minutes || 0) * 60000;
@@ -579,7 +611,7 @@ document.getElementById('chip-cat').textContent = D.current_category;
   const tried = games.filter(g => g.attempts > 0).length;
   const done = games.filter(g => g.finished > 0).length;
   const attempts = games.reduce((n, g) => n + (g.attempts || 0), 0);
-  document.getElementById('race-eyebrow').textContent = 'Preparing for';
+  document.getElementById('race-eyebrow').textContent = daysAway < 0 ? 'Just run' : 'Preparing for';
   document.getElementById('race-link').textContent = `Big 20 ${r.race}`;
   const when = raceDay.toLocaleDateString(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' });
   document.getElementById('race-meta').innerHTML =
@@ -666,7 +698,7 @@ document.getElementById('chip-cat').textContent = D.current_category;
   // Link only where a page exists. A game gets one from its recorded runs,
   // and most of what he plays has none — the tracker reads those boards
   // and deliberately records nothing from them.
-  const recorded = (D.summaries || []).some(s => s.game === n.game);
+  const recorded = (D.summaries || []).some(s => s.game === n.game) && hasPage(n.game);
   if (n.game && recorded && !stale && n.game !== D.current_game) {
     bits.push(`<a href="/game/${slugOf(n.game)}/index.html">its times</a>`);
   }
@@ -710,7 +742,7 @@ function renderUpdated() {
     : `${day(s.first_run_ms)} – ${s.end_ms == null ? 'now' : day(s.last_run_ms)}`;
   const link = (href, text, on) => `<a href="${href}"${on ? ' aria-current="true"' : ''}>${text}</a>`;
   const last = SEASONS.length - 1;
-  el.innerHTML = '<span>Records, the finish chart, golds and the daily log are of</span>' +
+  el.innerHTML = `<span>Everything about ${esc(D.current_game)} below is of</span>` +
     SEASONS.map((s, i) => [s, i]).reverse().map(([s, i]) =>
       link(i === last ? '?' : `?season=${i + 1}`,
         span(s), VIEW === s)).join('') +
@@ -721,7 +753,8 @@ function renderUpdated() {
 /* hero: PB + tiles */
 const pbRow = D.pb_history[D.pb_history.length - 1];
 const s = D.summaries.find(x => x.game === D.current_game) || D.summaries[0] || {};
-const LABEL = D.record_label || 'PB';
+// "Season best" is no name for the best of every season at once.
+const LABEL = VIEW_ALL ? 'best' : (D.record_label || 'PB');
 // The summary's best is of every run: not a season's with no finish yet.
 const trackedBest = pbRow ? pbRow.time_ms : (VIEW ? null : s.best_ms);
 const baseline = D.baseline_best_ms;
@@ -747,13 +780,13 @@ if (D.references && D.references.length) {
     .map(r => `${r.label} <b>${fmt(r.ms)}</b>`).join(' · ');
 }
 
-const closedSessions = D.sessions.filter(x => x.ended_at_ms);
+const closedSessions = D.sessions.filter(x => x.ended_at_ms && IN_VIEW(x.started_at_ms));
 const hours = closedSessions.reduce((a, x) => a + (x.ended_at_ms - x.started_at_ms), 0) / 3.6e6;
 const tiles = [
   ['Attempts', D.streaks.attempts, `${D.streaks.finished} finished`],
   ['Attempts per finish', D.streaks.attempts_per_finish ? D.streaks.attempts_per_finish.toFixed(1) : '—', 'the grind ratio'],
   ['Longest reset streak', D.streaks.longest_reset_streak, `current: ${D.streaks.current_reset_streak}`],
-  ['Hours tracked', hours.toFixed(1), `${D.sessions.length} sessions`],
+  ['Hours tracked', hours.toFixed(1), `${closedSessions.length} sessions`],
 ];
 // One grid for every stat tile — no orphan rows.
 document.getElementById('tiles2').remove();
@@ -823,11 +856,16 @@ if (D.survival.length) {
 
 /* daily grind */
 const maxA = Math.max(...D.daily.map(x => x.attempts), 1);
-document.getElementById('daily').innerHTML = D.daily.map(x => {
+document.getElementById('daily').innerHTML = D.daily.map((x, i) => {
   const w = x.attempts / maxA * 100;
   const finW = x.finished / x.attempts * w;
   const resW = w - finW;
-  return `<div class="day" title="${x.day}: ${x.attempts} attempts, ${x.finished} finished">
+  // A long time away is said, not hidden between two adjacent rows
+  // (Sep 4 then Nov 25 read as the next day).
+  const away = i ? Math.round((Date.parse(x.day) - Date.parse(D.daily[i - 1].day)) / 86400000) : 0;
+  const gap = away > 14
+    ? `<div class="subnote" style="margin:6px 0;text-align:center">· ${away - 1} days without a tracked run ·</div>` : '';
+  return gap + `<div class="day" title="${x.day}: ${x.attempts} attempts, ${x.finished} finished">
     <span class="date">${x.day.slice(5)}</span>
     <span style="display:flex;align-items:center">
       <span class="stack" style="width:${w.toFixed(1)}%">
@@ -887,7 +925,7 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   const ys = finishes.map(f => f.final_time_ms);
   const refs = (D.references || []).filter(r => r.ms);
   if (D.baseline_best_ms != null && (!D.pb_history.length || D.baseline_best_ms < D.pb_history[D.pb_history.length-1].time_ms)) {
-    refs.push({ label: D.record_label || 'best', ms: D.baseline_best_ms });
+    refs.push({ label: VIEW_ALL ? 'the first season\u2019s best' : (D.record_label || 'best'), ms: D.baseline_best_ms });
   }
   const xmin = -0.5, xmax = Math.max(...xs) + 0.5;
   const pad = 10000;
@@ -1250,7 +1288,7 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
 
 /* attempts by hour of day */
 (function hours() {
-  const all = D.runs || [];
+  const all = (D.runs || []).filter(r => IN_VIEW(r.started_at_ms));
   const svg = document.getElementById('hours');
   if (!all.length) { document.getElementById('hours-card').hidden = true; return; }
   const slots = 48; // half-hours
@@ -1337,7 +1375,7 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
     g.map(x => `<tr><td>${x.act_name}</td><td class="num tnum gold-t">${fmt(x.gold_ms)}</td><td style="padding-left:14px">${dshort(x.set_at_ms)}</td><td class="num tnum">${x.samples}</td></tr>`).join('') +
     `<tr class="sobrow"><td>Sum of best (tracked)</td><td class="num tnum gold-t">${fmt(sob)}</td><td></td><td></td></tr>` +
     (D.ls_sob_ms != null
-      ? `<tr class="sobrow"><td>His season sum of best</td><td class="num tnum gold-t">${fmt(D.ls_sob_ms)}</td><td colspan="2"></td></tr>`
+      ? `<tr class="sobrow"><td>His ${VIEW_ALL ? 'sum of best this season' : 'season sum of best'}</td><td class="num tnum gold-t">${fmt(D.ls_sob_ms)}</td><td colspan="2"></td></tr>`
       : '');
 })();
 
@@ -1369,50 +1407,80 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   // leads with. Most of these arrive ten at a time from a marathon day,
   // where the board times each game and the row changes once, so a
   // "run" there is one completed game rather than an attempt at one.
-  const rows = (D.summaries || [])
-    .filter(s => !(s.game === D.current_game && s.category === D.current_category))
+  const every = (D.summaries || [])
+    .filter(s => !(s.game === D.current_game && s.category === D.current_category));
+  // Only the listed games and categories: a header OCR clipped on one pass
+  // is not a game, and its row would be the only trace of it.
+  const rows = every.filter(listedRow)
     .sort((a, b) => (b.last_at_ms || 0) - (a.last_at_ms || 0));
   const card = document.getElementById('other-games');
   if (!rows.length) return;            // stays hidden: nothing else tracked yet
   card.hidden = false;
 
   const chip = document.getElementById('chip-others');
-  chip.textContent = `+${rows.length} games`;
+  // Games, not rows: a game played under three categories is one game.
+  const nGames = new Set(rows.map(s => s.game)).size;
+  // A name that is a marathon's own ("Arcathlon", a whole board read as one
+  // game) never gets a page by rule, and is not a game left out for want of
+  // a second day, which is what the sentence below says of these.
+  const unlisted = new Set(every.filter(s => !hasPage(s.game) && !/^Arcathlon/i.test(s.game)).map(s => s.game)).size;
+  chip.textContent = `+${nGames} games`;
   chip.hidden = false;
 
   const runs = rows.reduce((n, s) => n + s.attempts, 0);
   const finished = rows.reduce((n, s) => n + s.finished, 0);
   const events = D.other_events || [];
-  const marathons = events.filter(e => e.games.length > 1);
+  // The events proper: a practice session holds many runs too, and is not one.
+  const proper = events.filter(e => !e.practice && e.games.length > 1);
+  // Marathons, and his full runs of the race: both events, not the same kind.
+  const marathons = proper.filter(e => e.randomized || /^Arcathlon/.test(e.label));
+  // A full run filed after the race's date, once it is over, is none: the
+  // report cuts it from the Big 20 pages (the Nov 24 phantoms made this say
+  // 21 where /big20/runs/ lists 20), and this sentence counts what they do.
+  const B = D.big20;
+  const cut = B && B.over && B.date ? B.date : null;
+  const fullRuns = proper.filter(e => !marathons.includes(e) && !(cut && e.day > cut)).length;
   const randos = marathons.filter(e => e.randomized);
   document.getElementById('og-sub').textContent =
-    `${rows.length} games besides ${D.current_game}, ${runs} runs, ${finished} finished` +
+    `${nGames} games besides ${D.current_game}, ${runs} runs, ${finished} finished` +
     (marathons.length
       ? `, over ${marathons.length} marathon${marathons.length > 1 ? 's' : ''}` +
         (randos.length ? ` (${randos.length} randomized)` : '')
-      : '') + '.';
+      : '') +
+    (fullRuns ? `${marathons.length ? ' and' : ', over'} ${fullRuns} full run${fullRuns > 1 ? 's' : ''} of the race` : '') + '.' +
+    (unlisted ? ` ${unlisted} more name${unlisted === 1 ? '' : 's'} read off the stream, with no finish on a second day, ${unlisted === 1 ? 'is' : 'are'} not listed.` : '');
 
-  // The Big 20 race he is preparing for, and how far through the twenty he
-  // is. Its own page, because a race of twenty games practised over weeks
-  // is a different shape from a marathon run once in a day, and this card
-  // is about the latter. The file is named in the href: the origin serves
-  // an index document for the root only, so "/big20/" is a 404.
+  // The Big 20 race: how far through the twenty he is while he prepares for
+  // it, and its result once it is run (`over`, its date passed — the same
+  // calendar the race card above goes by). Its own page, because a race of
+  // twenty games practised over weeks is a different shape from a marathon
+  // run once in a day, and this card is about the latter. The file is named
+  // in the href, like every link on the site.
   if (D.big20 && Array.isArray(D.big20.games) && D.big20.games.length) {
     const g = D.big20.games;
-    const done = g.filter(x => x.finished > 0).length;
     const p = document.getElementById('og-big20');
-    p.innerHTML = `Preparing for <a href="/big20/index.html">Big 20 ` +
-      `${esc(D.big20.race)}</a> — ${done} of ${g.length} games finished so far.`;
+    const link = `<a href="/big20/index.html">Big 20 ${esc(D.big20.race)}</a>`;
+    if (D.big20.over) {
+      const race = (D.big20.run_throughs || []).find(r => r.race);
+      const when = D.big20.date ? new Date(D.big20.date + 'T00:00:00Z').toLocaleDateString(undefined,
+        { month: 'long', day: 'numeric', timeZone: 'UTC' }) : '';
+      p.innerHTML = `${link}${when ? `, ${esc(when)}` : ''}: ` + (race
+        ? `${race.games} of ${g.length} games` + (race.finished && race.reached_ms != null ? ` in ${fmt(race.reached_ms)}` : '')
+        : 'the race and the practice that led to it') + '.';
+    } else {
+      const done = g.filter(x => x.finished > 0).length;
+      p.innerHTML = `Preparing for ${link} — ${done} of ${g.length} games finished so far.`;
+    }
     p.hidden = false;
   }
 
   /* ---- by game ---- */
   const gameLink = g => {
     const s = slugOf(g);
-    return s ? `<a class="ogev-name" href="/game/${s}/index.html">${esc(g)}</a>` : esc(g);
+    return s && hasPage(g) ? `<a class="ogev-name" href="/game/${s}/index.html">${esc(g)}</a>` : esc(g);
   };
   const el = document.getElementById('other-table');
-  const head = `<tr><th>Game</th><th>Category</th><th class="num">Best</th>` +
+  const head = `<tr><th>Game</th><th class="og-catcol">Category</th><th class="num">Best</th>` +
     `<th class="num">Done</th><th class="num">Last</th></tr>`;
   const drawGames = needle => {
     const shown = needle
@@ -1423,8 +1491,8 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
       return;
     }
     el.innerHTML = head + shown.map(s => `<tr>
-      <td>${gameLink(s.game)}</td>
-      <td class="og-cat">${esc(s.category)}</td>
+      <td>${gameLink(s.game)}<span class="og-cat og-cat-in">${esc(s.category)}</span></td>
+      <td class="og-cat og-catcol">${esc(s.category)}</td>
       <td class="num tnum">${s.best_ms != null ? fmt(s.best_ms) : '—'}</td>
       <td class="num tnum" title="${s.finished} finished of ${s.attempts} recorded">${s.finished}/${s.attempts}</td>
       <td class="num tnum">${s.last_at_ms ? dshort(s.last_at_ms) : '—'}</td></tr>`).join('');
@@ -1470,9 +1538,10 @@ document.getElementById('daily').innerHTML = D.daily.map(x => {
   };
   const drawEvents = needle => {
     const shown = events
-      .map(e => ({ e, games: needle
-        ? e.games.filter(g => g.game.toLowerCase().includes(needle))
-        : e.games }))
+      // A practice session lists only the listed games; one with none left
+      // (an evening of misread headers) is not shown.
+      .map(e => ({ e, games: (e.practice ? e.games.filter(g => hasPage(g.game)) : e.games)
+        .filter(g => !needle || g.game.toLowerCase().includes(needle)) }))
       .filter(x => x.games.length);
     if (!shown.length) {
       evEl.innerHTML = `<p class="og-cat">No event has a game matching that.</p>`;

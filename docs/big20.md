@@ -9,6 +9,15 @@ weeks of grinding those twenty one at a time, and the tooling below is what
 recorded it; it stays for the practice days still being replayed and for a
 next race, should there be one.
 
+
+Once the roster's `date` has passed, `/big20/` is the race's results page
+rather than a prep page: the report's `big20` block says `over: true` and is
+as of race day (rows filed after it are not practice for the race and not
+runs of it; 2026-11-24 had an Arcathlon board filed as two one-game "runs"),
+the page leads with the result, then "the practice that led to it" up to the
+day before, and the table gains a race column. Before the date it is the
+prep page described below.
+
 It is not a marathon day and shares nothing with one. A marathon puts ten
 games on one board and is tracked by which rows have completed
 ([marathons.md](marathons.md)); a practice day is his **ordinary LiveSplit

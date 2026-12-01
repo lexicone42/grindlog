@@ -186,9 +186,13 @@ client (aws-lc, through rustls) compiles from source once per target dir.
   the ids with dates.
 - The site (`site/template.html` + `report --json`) is one self-contained
   page, plus a page per event, per game, and the Big 20 pages under
-  `site/big20/` (the prep page, the runs grid and a page per full run), all rendered by `scripts/build-site.sh`; `scripts/deploy-site.sh`
+  `site/big20/` (the prep page, the results page once the race date has passed, the runs grid and a page per full run), all rendered by `scripts/build-site.sh`; `scripts/deploy-site.sh`
   uploads them from an explicit page list — a new kind of page has to be
-  added there or it silently never ships. A single uncaught JavaScript error blanks the whole page, so
+  added there or it silently never ships. Its generated directories are emptied on each
+  build, and orphaned pages in the bucket (a renamed game's) are listed on
+  every deploy and deleted only with `NG_PRUNE_PAGES=1`, from the list of pages the last complete build wrote
+  (`site/generated-pages.txt`), never from the directories (`deploy-site.sh
+  --prune-only` for the list alone; docs/operations.md). A single uncaught JavaScript error blanks the whole page, so
   check it in a browser after touching the template.
 - The same build writes the machine-readable feed (`site/api/v1/`, see the
   README's *Machine-readable data*, fields in site/static/api/v1/README.md): `latest.json` comes from

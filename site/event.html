@@ -21,6 +21,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0e14'/%3E%3Crect x='2' y='6' width='12' height='4' rx='1' fill='%233987e5'/%3E%3Crect x='4' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3Crect x='10' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Martian+Mono:wght@400;600&display=swap">
 <style>
   :root {
@@ -249,10 +250,15 @@ if (D.kind === 'game') {
       ? ` · his counter ran ${Math.min(...nums)}–${Math.max(...nums)}`
       : '';
     // A full run's page: its day, and a suffix for a second run that day.
+    // Linked only when the build made that page (`run_pages`, the slugs
+    // build-site.sh rendered): a run the report cut after the race has none.
+    // A slice from an older build has no list and links as it always did.
+    const builtRuns = Array.isArray(D.run_pages) ? new Set(D.run_pages) : null;
     const runHref = r => {
       const same = all.filter(x => x.kind === 'run' && x.day === r.day);
       const i = same.indexOf(r);
-      return `/big20/runs/${r.day}${i > 0 ? `-${i + 1}` : ''}/index.html`;
+      const slug = `${r.day}${i > 0 ? `-${i + 1}` : ''}`;
+      return builtRuns && !builtRuns.has(slug) ? null : `/big20/runs/${slug}/index.html`;
     };
     const when = r => r.kind === 'run' ? `in the full run of ${dshort(r.started_at_ms)}`
       : `#${r.attempt_number} · ${dshort(r.started_at_ms)}`;
@@ -378,7 +384,8 @@ if (D.kind === 'game') {
         : (r.depth != null && bestRun
            ? `<span class="delta">reset at ${Math.round(100 * r.depth / bestRun.final_time_ms)}% of the best</span>`
            : r.depth != null ? '<span class="delta">reset</span>' : '');
-      const who = r.kind === 'run' ? `<a class="tag" href="${runHref(r)}">full run</a>`
+      const who = r.kind === 'run'
+          ? (runHref(r) ? `<a class="tag" href="${runHref(r)}">full run</a>` : '<span class="tag">full run</span>')
         : r.kind === 'marathon' ? '<span class="tag">arcathlon</span>'
         : r.ls_attempt != null ? r.ls_attempt : r.attempt_number != null ? '#' + r.attempt_number : '';
       const barCls = r === bestRun ? 'pb' : r.kind === 'run' ? 'seg' : r.kind === 'marathon' ? 'mara' : r.fin ? 'fin' : '';

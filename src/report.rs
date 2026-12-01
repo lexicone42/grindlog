@@ -16,6 +16,11 @@ use crate::config::Config;
 use crate::timeparse::format_ms;
 use crate::{api, app, db, roster, stats, util};
 
+/// How far an event's total may run past the time between its first start
+/// and its last end before it is taken for overlapping rows, not an event:
+/// start times are stamped when a row is filed, a pass or two late.
+const TOTAL_SLACK_MS: i64 = 60_000;
+
 /// Group the runs of every other game into the broadcasts they belong to,
 /// and name each broadcast from the games it holds.
 ///
@@ -41,6 +46,9 @@ use crate::{api, app, db, roster, stats, util};
 /// makes it safe: an event is ten DISTINCT games, so two genuine events
 /// can never merge without colliding, and the audit leans on the same
 /// invariant. Over the whole corpus this fires exactly once.
+///
+/// Only marathons and full runs of the race are events; every other session
+/// is practice, labelled by its games, with no running total (see below).
 fn other_events(
     runs: &[db::OtherRun],
     rosters: &roster::Rosters,
@@ -71,6 +79,14 @@ fn other_events(
         }
     }
 
+    // A full run of the race is filed under a practice category with a word
+    // after it ("Big 20 #23 run"): the [[games]] entry that tracks that
+    // board names it, not the pane.
+    let run_cat = |c: &str| {
+        practice_cats.iter().any(|p| {
+            c.len() > p.len() && c.is_char_boundary(p.len()) && c[..p.len()].eq_ignore_ascii_case(p)
+        })
+    };
     let mut out: Vec<serde_json::Value> = Vec::new();
     for group in &joined {
         let names: Vec<&str> = group.iter().map(|r| r.game.as_str()).collect();
@@ -87,11 +103,20 @@ fn other_events(
         // under the category the roster that named the game gives ("Big 20
         // #23"), or `game.other_category` when it gives none, and a
         // marathon import files completions under the board's own name.
-        let practice = group.iter().all(|r| {
-            practice_cats
-                .iter()
-                .any(|c| r.category.eq_ignore_ascii_case(c))
-        });
+        //
+        // And only two kinds of session are events at all: a marathon (its
+        // completions filed under "Arcathlon" by the board import) and a
+        // full run of the race (filed under the race's run category). Any
+        // other session is him playing other games on his own splits, under
+        // whatever category the pane's header read — "NTSC Glitchless",
+        // "Any%", "NISC Glitchless f" — and is practice whatever it is
+        // called. Before this, such a session was published as an event
+        // named after its first row's category, so the page listed "Other",
+        // "Ghite nless" and "10 games" as marathons, the first with a
+        // 1014-hour total summed from 352 overlapping misreads.
+        let arcathlon = group[0].category.eq_ignore_ascii_case("Arcathlon");
+        let race_run = !arcathlon && group.iter().any(|r| run_cat(&r.category));
+        let practice = !arcathlon && !race_run;
         let distinct: Vec<&str> = {
             let mut v: Vec<&str> = names.clone();
             v.sort_unstable();
@@ -104,22 +129,51 @@ fn other_events(
         // identified against the Arcathlon rosters: six of the twenty are
         // Arcathlon games, and a run-through would come out "Randomized
         // Arcathlon". Only the Arcathlon's own completions are identified.
-        let arcathlon = group[0].category.eq_ignore_ascii_case("Arcathlon");
         // One game is a practice day, not an event to identify.
-        let event = (!practice && arcathlon && group.len() > 1)
+        let event = (arcathlon && group.len() > 1)
             .then(|| rosters.identify(&names))
             .flatten();
+        // The rows that ARE the event: the marathon's completions, or the
+        // full run's games — not the practice attempts the same session
+        // holds beside them.
+        let own: Vec<&&db::OtherRun> = group
+            .iter()
+            .filter(|r| {
+                if race_run {
+                    run_cat(&r.category)
+                } else {
+                    r.category.eq_ignore_ascii_case("Arcathlon")
+                }
+            })
+            .collect();
         let label = match (practice, event, distinct.len()) {
             // Named by what he actually practised. Beyond three the names
             // stop being a label and become a list, and the page has the
             // games themselves right underneath.
             (true, _, n) if n > 3 => format!("{n} games"),
             (true, _, _) => distinct.join(", "),
-            (false, _, _) if !arcathlon => group[0].category.clone(),
+            (false, _, _) if race_run => own[0].category.clone(),
             (_, Some(e), _) => format!("Arcathlon {}", rosters.event_name(e)),
             (_, None, n) if n > 1 => "Randomized Arcathlon".to_string(),
             _ => group[0].game.clone(),
         };
+        // The event's running total: what the board timed, added up. Its
+        // games are played one after another, so the sum cannot exceed the
+        // time from the first game's start to the last one's end; a sum that
+        // does is rows that overlap, which no event produces, and is no
+        // total of anything (2026-11-23: 352 "finishes", 1029 hours, inside
+        // a 4.7-hour broadcast). Then there is no total rather than that one.
+        let total_ms = (!practice)
+            .then(|| {
+                let sum: i64 = own.iter().filter_map(|r| r.final_time_ms).sum();
+                let start = own.iter().map(|r| r.started_at_ms).min()?;
+                let end = own
+                    .iter()
+                    .map(|r| r.started_at_ms + r.final_time_ms.unwrap_or(0))
+                    .max()?;
+                (sum <= end - start + TOTAL_SLACK_MS).then_some(sum)
+            })
+            .flatten();
         out.push(serde_json::json!({
             "day": group[0].day,
             "started_at_ms": group[0].started_at_ms,
@@ -127,15 +181,16 @@ fn other_events(
             // Whether the ten games fit one roster. A reader sorting for
             // the randomized draws wants this, not the label's spelling.
             // Never a practice session: it is not a draw of any kind.
-            "randomized": !practice && arcathlon && event.is_none() && group.len() > 1,
+            "randomized": arcathlon && event.is_none() && group.len() > 1,
             // And which of the two this is, said plainly rather than left
             // to be inferred from the absence of the other flag.
             "practice": practice,
             "tag": group[0].tag,
             // The event's running total, which a practice day does not have:
             // adding up five Die Hard finishes out of forty attempts gives a
-            // number that is the sum of nothing anyone ran.
-            "total_ms": (!practice).then(|| group.iter().filter_map(|r| r.final_time_ms).sum::<i64>()),
+            // number that is the sum of nothing anyone ran. Null too when
+            // the rows cannot have been one event (see above).
+            "total_ms": total_ms,
             "games": group.iter().map(|r| serde_json::json!({
                 "game": r.game,
                 "category": r.category,
@@ -150,6 +205,138 @@ fn other_events(
     }
     out.reverse(); // newest first, which is how the page reads them
     out
+}
+
+/// Which other games have enough evidence to get a page of their own and a
+/// row in the index's table, and under which of their categories: game name
+/// to the categories listed for it.
+///
+/// Since `follow_title = "any"` the pane's header and category line are
+/// filed as whatever OCR made of them, and a left-clipped header comes out
+/// as a "game" of its own: "te Mano s Za if Dashl" (24 attempts, none
+/// finished, one evening) for Celeste Mario's Zap n Dash, "Kus Icarus",
+/// "thion 2". The site published a page and a row for each, and counted
+/// 283 games where there were about 115. A misreading is a burst inside one
+/// broadcast; a game he plays comes back. So a game is listed when one of
+/// these holds:
+///
+///   - it is on a shipped roster under exactly that name (the race's
+///     twenty, the Arcathlon lineups);
+///   - a marathon's board import filed a finish for it ("Arcathlon");
+///   - it has finishes on at least two different days.
+///
+/// and never when its name is an event's ("Arcathlon"): the marathon's
+/// running total filed as one game is not a game. A one-off real game (one
+/// evening of Crystalis) waits for its second day; nothing is deleted, the
+/// runs stay in the report and the feed, and the game's page appears the
+/// day the evidence does.
+///
+/// Within a listed game, a category is listed when the tracker named it (a
+/// roster's category, its run category, "Arcathlon", the deployment's
+/// catch-all) or when it too has finishes on two days; the categories OCR
+/// made of one bad pass ("Any 21", "Anys", "IP Ariy%e") are not, and a
+/// listed game with none left keeps its most-attempted one.
+fn listed_games(
+    runs: &[db::OtherRun],
+    rosters: &[roster::Rosters],
+    practice_cats: &[&str],
+) -> serde_json::Map<String, serde_json::Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let marathon = |c: &str| c.eq_ignore_ascii_case("Arcathlon");
+    let trusted = |c: &str| {
+        marathon(c)
+            || practice_cats.iter().any(|p| {
+                c.len() >= p.len()
+                    && c.is_char_boundary(p.len())
+                    && c[..p.len()].eq_ignore_ascii_case(p)
+            })
+    };
+    let on_roster = |g: &str| {
+        rosters
+            .iter()
+            .any(|r| r.canonical(g).is_some_and(|c| c.eq_ignore_ascii_case(g)))
+    };
+    let finished_days = |rs: &[&db::OtherRun]| {
+        rs.iter()
+            .filter(|r| r.outcome == "finished")
+            .map(|r| r.day.as_str())
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    let mut by_game: BTreeMap<&str, Vec<&db::OtherRun>> = BTreeMap::new();
+    for r in runs {
+        by_game.entry(r.game.as_str()).or_default().push(r);
+    }
+    let mut out = serde_json::Map::new();
+    for (game, rs) in by_game {
+        if game.trim().is_empty()
+            || game
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case("arcathlon"))
+        {
+            continue;
+        }
+        let listed = on_roster(game)
+            || rs
+                .iter()
+                .any(|r| marathon(&r.category) && r.outcome == "finished")
+            || finished_days(&rs) >= 2;
+        if !listed {
+            continue;
+        }
+        let mut by_cat: BTreeMap<&str, Vec<&db::OtherRun>> = BTreeMap::new();
+        for r in &rs {
+            by_cat.entry(r.category.as_str()).or_default().push(r);
+        }
+        let mut cats: Vec<&str> = by_cat
+            .iter()
+            .filter(|(c, rs)| trusted(c) || finished_days(rs) >= 2)
+            .map(|(c, _)| *c)
+            .collect();
+        if cats.is_empty() {
+            if let Some((c, _)) = by_cat.iter().max_by_key(|(_, rs)| rs.len()) {
+                cats.push(c);
+            }
+        }
+        out.insert(game.to_string(), serde_json::json!(cats));
+    }
+    out
+}
+
+/// The per-(game, category) summaries of a set of runs: what
+/// `db::summaries` computes over the whole table, over these rows only.
+fn summarize(runs: &[db::OtherRun]) -> Vec<db::GameSummary> {
+    let mut by: std::collections::BTreeMap<(&str, &str), db::GameSummary> =
+        std::collections::BTreeMap::new();
+    for r in runs {
+        let s = by
+            .entry((r.game.as_str(), r.category.as_str()))
+            .or_insert_with(|| db::GameSummary {
+                game: r.game.clone(),
+                category: r.category.clone(),
+                best_ms: None,
+                finished: 0,
+                attempts: 0,
+                first_at_ms: None,
+                last_at_ms: None,
+            });
+        s.attempts += 1;
+        if r.outcome == "finished" {
+            s.finished += 1;
+            if let Some(ms) = r.final_time_ms {
+                s.best_ms = Some(s.best_ms.map_or(ms, |b| b.min(ms)));
+            }
+        }
+        s.first_at_ms = Some(
+            s.first_at_ms
+                .map_or(r.started_at_ms, |t| t.min(r.started_at_ms)),
+        );
+        s.last_at_ms = Some(
+            s.last_at_ms
+                .map_or(r.started_at_ms, |t| t.max(r.started_at_ms)),
+        );
+    }
+    by.into_values().collect()
 }
 
 /// Every category that means "his own practice", as opposed to a completion
@@ -191,14 +378,39 @@ fn practice_categories(cfg: &Config) -> Vec<String> {
 /// `live` is the marathon board in force, if any (`now.marathon`): it says
 /// which full run, if any, is the one being run right now (see `live` in
 /// the block it returns).
+///
+/// `today` is the streamer's local day. Once it is past the race's `date`
+/// the race is run and over (`over` in the block), and the block is as of
+/// race day: rows filed after it are not practice for this race and not
+/// runs of it. They were real all the same — he went on playing some of
+/// the twenty, and the race's category stayed on his board — but on
+/// 2026-11-24 an Arcathlon board was taken for the race's and filed two
+/// one-game "runs of the twenty" whose times became the page's best run
+/// and sum of bests. Before the date nothing is cut.
 fn big20_prep(
     summaries: &[db::GameSummary],
     runs: &[db::OtherRun],
     cfg: &Config,
     live: Option<&db::MarathonNow>,
+    today: &str,
 ) -> serde_json::Value {
     let Some((rosters, event)) = roster::big20() else {
         return serde_json::Value::Null;
+    };
+    let race_day = rosters.event_source(event).1;
+    let over = race_day.is_some_and(|d| today > d);
+    let (cut_runs, cut_summaries);
+    let (summaries, runs) = match race_day.filter(|_| over) {
+        Some(d) => {
+            cut_runs = runs
+                .iter()
+                .filter(|r| r.day.as_str() <= d)
+                .cloned()
+                .collect::<Vec<_>>();
+            cut_summaries = summarize(&cut_runs);
+            (&cut_summaries[..], &cut_runs[..])
+        }
+        None => (summaries, runs),
     };
     // Practice is exactly what `follow_title = "track"` writes, which is
     // this category and nothing else. Everything else under one of these
@@ -286,9 +498,14 @@ fn big20_prep(
                 .iter()
                 .filter(|s| mine(s) && run_cat(&s.category))
                 .collect();
+            // His time for it in one of his marathons: a row the board
+            // import filed under "Arcathlon", and nothing else. "Everything
+            // that is neither practice nor a full run" took in his own Mega
+            // Man 6 Any% (42:55, against 48:14 in the marathon) and Moon
+            // Crystal under a category OCR read as "Ary".
             let elsewhere: Vec<&db::GameSummary> = summaries
                 .iter()
-                .filter(|s| mine(s) && !is_practice(s) && !run_cat(&s.category))
+                .filter(|s| mine(s) && s.category.eq_ignore_ascii_case("Arcathlon"))
                 .collect();
             let best = |v: &[&db::GameSummary]| v.iter().filter_map(|s| s.best_ms).min();
             // Practice and the full runs as one pool: his times for the
@@ -456,6 +673,9 @@ fn big20_prep(
         "race": rosters.event_name(event),
         "url": url,
         "date": date,
+        // The race is run: today is past its date, and everything in this
+        // block is as of race day (see above).
+        "over": over,
         "games": games,
         "run_throughs": run_throughs,
         // The race board in force, if any: the games its broadcast has
@@ -609,6 +829,12 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
         let stored_at = db::get_setting(&pool, db::SEASON_BEST_AT_KEY)
             .await?
             .and_then(|s| s.parse::<i64>().ok());
+        let stored_sob = db::get_setting(&pool, "ls_sob_ms")
+            .await?
+            .and_then(|s| s.parse::<i64>().ok());
+        let stored_sob_at = db::get_setting(&pool, db::SOB_AT_KEY)
+            .await?
+            .and_then(|s| s.parse::<i64>().ok());
         let spans = season_spans(&cfg.game.season_starts_ms(), util::unix_ms());
         let mut seasons = Vec::new();
         for (i, (from, until)) in spans.iter().copied().enumerate() {
@@ -637,6 +863,16 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
                 "baseline_best_ms": baseline,
                 "pb_history": stats::pb_history(&runs),
                 "golds": db::golds_between(&pool, &game, &category, from, until).await?,
+                // The rest of what the page shows about the tracked game, of this
+                // season's runs: the page swaps them in with the season on show,
+                // so its attempt tiles, death chart and survival funnel are of
+                // the same runs as its records.
+                "streaks": stats::streaks(&runs),
+                "death_chart": stats::death_chart(&runs, &acts),
+                "survival": stats::survival(&runs, &acts),
+                // His sum of best read off the layout, under the season it was
+                // read in (see `sob_season`).
+                "ls_sob_ms": stored_sob.filter(|_| sob_season(stored_sob_at, &spans) == Some(i)),
             }));
         }
         let current_baseline = seasons.last().and_then(|s| s["baseline_best_ms"].as_i64());
@@ -663,7 +899,13 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
             // whatever this database holds for it. Present whether or not he
             // has practised any of them: a prep page's job is to show what
             // is left as much as what is done.
-            "big20": big20_prep(&summaries, &other_runs, &cfg, now.marathon.as_ref()),
+            "big20": big20_prep(
+                &summaries,
+                &other_runs,
+                &cfg,
+                now.marathon.as_ref(),
+                &db::local_today(&pool).await?,
+            ),
             // What the pane last saw, whatever game it was. The page leads
             // with this rather than with the tracked game, because on a
             // Big 20 day the tracked game is not what is happening.
@@ -686,6 +928,15 @@ pub async fn run(cfg: Config, json: bool, api_dir: Option<&Path>) -> Result<()> 
             "other_events": other_events(
                 &other_runs,
                 &roster::Rosters::bundled().unwrap_or_default(),
+                &practice.iter().map(String::as_str).collect::<Vec<_>>(),
+            ),
+            // The other games with enough evidence for a page and a row in
+            // the index's table, each with the categories listed for it
+            // (see `listed_games`). The pages, the table and the game count
+            // are built from this; the runs of the rest stay in the report.
+            "listed_games": listed_games(
+                &other_runs,
+                &roster::bundled_all(),
                 &practice.iter().map(String::as_str).collect::<Vec<_>>(),
             ),
             "today": today,
@@ -880,6 +1131,18 @@ mod tests {
         }
     }
 
+    /// The games of an event as they really ran: one after another, each
+    /// starting where the previous one ended, so that the event's total fits
+    /// the time it took.
+    fn back_to_back(mut runs: Vec<db::OtherRun>) -> Vec<db::OtherRun> {
+        let mut at = 1_000_000;
+        for r in &mut runs {
+            r.started_at_ms = at;
+            at += r.final_time_ms.unwrap_or(30_000) + 20_000;
+        }
+        runs
+    }
+
     /// The board of the FIRST event titles itself "Arcathlon" with no
     /// number, exactly as a randomized draw does, so the session tag
     /// cannot tell them apart and the games have to. Ten games that all
@@ -927,7 +1190,7 @@ mod tests {
 
         let mut runs = one;
         runs.extend(rando);
-        let out = other_events(&runs, &r, &["Other"]);
+        let out = other_events(&back_to_back(runs), &r, &["Other"]);
         assert_eq!(out.len(), 2, "one event per session");
 
         // Newest first: session 2 leads.
@@ -1082,9 +1345,66 @@ mod tests {
             .iter()
             .map(|g| run(1, g, 600_000))
             .collect();
-        let out = other_events(&arca, &r, &["Other"]);
+        let out = other_events(&back_to_back(arca), &r, &["Other"]);
         assert_eq!(out[0]["practice"], false);
         assert!(out[0]["total_ms"].is_number());
+    }
+
+    /// A game gets a page and a row only with evidence that it is one: on a
+    /// roster under that name, a marathon finish, or finishes on two days.
+    /// These are the strings the live site published pages for in November.
+    #[test]
+    fn a_game_is_listed_only_with_evidence_that_it_is_one() {
+        let rosters = roster::bundled_all();
+        let row = |game: &str, cat: &str, day: &str, finished: bool| db::OtherRun {
+            game: game.into(),
+            category: cat.into(),
+            outcome: if finished { "finished" } else { "reset" }.into(),
+            final_time_ms: finished.then_some(600_000),
+            day: day.into(),
+            tag: None,
+            ..run(1, "x", 0)
+        };
+        let mut runs = Vec::new();
+        // A left-clipped header: two dozen attempts, one evening, no finish.
+        for _ in 0..24 {
+            runs.push(row("te Mano s Za if Dashl", "Celuxe", "2026-10-27", false));
+        }
+        // One lucky finish under a damaged name, once.
+        runs.push(row("Kus Icarus", "Other", "2026-11-16", true));
+        // The marathon's running total filed as a game: many "finishes".
+        for d in ["2026-11-12", "2026-11-23"] {
+            runs.push(row("Arcathlon", "10 games", d, true));
+        }
+        // A real free game: finishes on two days, under a good category and
+        // a few damaged ones read once.
+        runs.push(row("Kid Icarus", "Any%", "2026-11-03", true));
+        runs.push(row("Kid Icarus", "Any%", "2026-11-06", true));
+        runs.push(row("Kid Icarus", "Any% c", "2026-11-06", true));
+        runs.push(row("Kid Icarus", "Any %o", "2026-11-06", false));
+        // A one-off Arcathlon game: one finish, filed by the board import.
+        runs.push(row("Hammerin' Harry", "Arcathlon", "2026-07-20", true));
+        // A race game practised on one day only, under the race's category.
+        runs.push(row("Hydlide", "Big 20 #23", "2026-09-08", false));
+        // A real game played on one evening only: not yet.
+        for _ in 0..4 {
+            runs.push(row("Crystalis", "Any% No Wild Warp", "2026-10-16", true));
+        }
+        let out = listed_games(&runs, &rosters, &["Other", "Big 20 #23"]);
+        let names: Vec<&str> = out.keys().map(String::as_str).collect();
+        assert_eq!(names, ["Hammerin' Harry", "Hydlide", "Kid Icarus"]);
+        assert_eq!(out["Kid Icarus"], serde_json::json!(["Any%"]));
+        assert_eq!(out["Hydlide"], serde_json::json!(["Big 20 #23"]));
+
+        // A listed game whose every category is a one-off reading keeps its
+        // most-attempted one rather than a page with no row.
+        let runs = vec![
+            row("Moon Crystal", "Any 21", "2026-10-29", false),
+            row("Moon Crystal", "Anys", "2026-10-29", false),
+            row("Moon Crystal", "Anys", "2026-10-29", false),
+        ];
+        let out = listed_games(&runs, &rosters, &["Other", "Big 20 #23"]);
+        assert_eq!(out["Moon Crystal"], serde_json::json!(["Anys"]));
     }
 
     fn summary(
@@ -1143,6 +1463,7 @@ mod tests {
             ],
             &cfg,
             None,
+            "2026-09-30",
         );
         let by = |name: &str| {
             out["games"]
@@ -1234,6 +1555,7 @@ mod tests {
             ],
             &cfg,
             None,
+            "2026-09-30",
         );
         let by = |name: &str| {
             out["games"]
@@ -1318,11 +1640,11 @@ mod tests {
             ..run(9, game, ms)
         };
         let out = other_events(
-            &[
+            &back_to_back(vec![
                 race("Die Hard", 142_000),
                 race("Pac-Mania", 446_000),
                 race("Double Dragon II: The Revenge", 1_749_000),
-            ],
+            ]),
             &r,
             &["Other", "Big 20 #23"],
         );
@@ -1331,6 +1653,76 @@ mod tests {
         assert_eq!(out[0]["randomized"], false);
         assert_eq!(out[0]["practice"], false);
         assert_eq!(out[0]["total_ms"], 142_000 + 446_000 + 1_749_000);
+    }
+
+    /// A session of other games on his own splits, filed under whatever the
+    /// pane's category line read, is practice: labelled by its games, never
+    /// by that category, and with no total. On the live page these were
+    /// events called "NISC Glitchless f", "Ghite nless" and "Other".
+    #[test]
+    fn a_session_of_free_play_is_practice_whatever_its_category_reads() {
+        let r = roster::Rosters::bundled().unwrap();
+        let play = |game: &'static str, cat: &'static str, ms: Option<i64>| db::OtherRun {
+            category: cat.into(),
+            final_time_ms: ms,
+            outcome: if ms.is_some() { "finished" } else { "reset" }.into(),
+            tag: None,
+            ..run(4, game, 0)
+        };
+        let out = other_events(
+            &back_to_back(vec![
+                play("Fester's Quest", "NISC Glitchless f", Some(2_400_000)),
+                play("Fester's Quest", "NTSC Glitchless", None),
+                play("Kid Icarus", "Any%", Some(1_800_000)),
+            ]),
+            &r,
+            &["Other", "Big 20 #23"],
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["label"], "Fester's Quest, Kid Icarus");
+        assert_eq!(out[0]["practice"], true);
+        assert_eq!(out[0]["randomized"], false);
+        assert!(out[0]["total_ms"].is_null());
+    }
+
+    /// A total the rows cannot add up to is no total: an event's games run
+    /// one after another, so their sum fits between the first start and the
+    /// last end. 2026-11-23 filed 352 overlapping "finishes" of one marathon
+    /// clock, and the page printed a 1014-hour event.
+    #[test]
+    fn rows_that_overlap_have_no_total() {
+        let r = roster::Rosters::bundled().unwrap();
+        // Ten readings of one running clock, a few seconds apart, each
+        // taken for a finish.
+        let overlapping: Vec<db::OtherRun> = (0..10)
+            .map(|i| db::OtherRun {
+                started_at_ms: 1_000_000 + i * 5_000,
+                ..run(3, "Batman", 3_600_000 + i * 60_000)
+            })
+            .collect();
+        let out = other_events(&overlapping, &r, &["Other"]);
+        assert_eq!(out[0]["practice"], false);
+        assert!(out[0]["total_ms"].is_null(), "{}", out[0]["total_ms"]);
+
+        // A full run of the race counts its own games, not the practice
+        // attempts the same session holds beside them.
+        let race = |game: &'static str, cat: &'static str, ms: i64| db::OtherRun {
+            category: cat.into(),
+            tag: None,
+            ..run(9, game, ms)
+        };
+        let out = other_events(
+            &back_to_back(vec![
+                race("Die Hard", "Big 20 #23", 150_000),
+                race("Die Hard", "Big 20 #23 run", 142_000),
+                race("Pac-Mania", "Big 20 #23 run", 446_000),
+            ]),
+            &r,
+            &["Other", "Big 20 #23"],
+        );
+        assert_eq!(out[0]["label"], "Big 20 #23 run");
+        assert_eq!(out[0]["practice"], false);
+        assert_eq!(out[0]["total_ms"], 142_000 + 446_000);
     }
 
     /// A row filed without a cumulative (its column never read) says
@@ -1357,6 +1749,7 @@ mod tests {
             ],
             &cfg,
             None,
+            "2026-09-30",
         );
         let rt = out["run_throughs"].as_array().unwrap();
         assert_eq!(rt.len(), 1, "{rt:?}");
@@ -1377,12 +1770,96 @@ mod tests {
             ],
             &cfg,
             None,
+            "2026-09-30",
         );
         let rt = out["run_throughs"].as_array().unwrap();
         assert_eq!(rt.len(), 1, "{rt:?}");
         assert_eq!(rt[0]["games"], 3);
         assert_eq!(rt[0]["finished"], true, "{rt:?}");
         assert_eq!(rt[0]["reached_ms"], 14_684_000);
+    }
+
+    /// Once the race's date has passed the block is as of race day: a run
+    /// filed after it (2026-11-24, an Arcathlon board taken for the race's)
+    /// is not a run of the twenty, and an attempt filed after it is not
+    /// practice for the race. Up to the day after, nothing is cut. And the
+    /// Arcathlon column is a marathon's time only, never his own run of the
+    /// game under another category.
+    #[test]
+    fn after_the_race_the_block_is_as_of_race_day() {
+        let cfg = Config::for_test_with_min_final(660_000);
+        let row = |day: &'static str, cat: &'static str, game: &'static str, at: i64, ms: i64| {
+            db::OtherRun {
+                category: cat.into(),
+                started_at_ms: at,
+                final_time_ms: Some(ms),
+                last_timer_ms: Some(ms),
+                tag: None,
+                day: day.into(),
+                ..run(5, game, ms)
+            }
+        };
+        let rows = vec![
+            row("2026-10-04", "Big 20 #23", "Die Hard", 1_000, 150_000),
+            row("2026-10-10", "Big 20 #23 run", "Die Hard", 2_000, 140_000),
+            // After the race: a quicker attempt, and a one-game "run".
+            row("2026-10-20", "Big 20 #23", "Die Hard", 3_000, 120_000),
+            row(
+                "2026-11-24",
+                "Big 20 #23 run",
+                "New Ghostbusters II",
+                4_000,
+                2_678_000,
+            ),
+            // His own Mega Man 6 run and a marathon's.
+            row("2026-10-21", "Any%", "Mega Man 6", 5_000, 2_575_000),
+            row("2026-08-24", "Arcathlon", "Mega Man 6", 500, 2_894_000),
+        ];
+        let summaries = summarize(&rows);
+        let game = |out: &serde_json::Value, name: &str| {
+            out["games"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["game"] == name)
+                .unwrap()
+                .clone()
+        };
+
+        // On race day: not over, nothing cut.
+        let before = big20_prep(&summaries, &rows, &cfg, None, "2026-10-10");
+        assert_eq!(before["over"], false);
+        assert_eq!(game(&before, "Die Hard")["attempts"], 2);
+        assert_eq!(game(&before, "Die Hard")["best_ms"], 120_000);
+        assert_eq!(before["run_throughs"].as_array().unwrap().len(), 2);
+        assert_eq!(game(&before, "Mega Man 6")["marathon_ms"], 2_894_000);
+
+        // The day after: over, and as of race day.
+        let after = big20_prep(&summaries, &rows, &cfg, None, "2026-10-11");
+        assert_eq!(after["over"], true);
+        let dh = game(&after, "Die Hard");
+        assert_eq!(
+            dh["attempts"], 1,
+            "the attempt after the race is not practice"
+        );
+        assert_eq!(dh["best_ms"], 150_000);
+        assert_eq!(
+            dh["runs"].as_array().unwrap().len(),
+            2,
+            "practice and the race"
+        );
+        let rt = after["run_throughs"].as_array().unwrap();
+        assert_eq!(rt.len(), 1, "the November run is not a run of the twenty");
+        assert_eq!(rt[0]["race"], true);
+        assert!(game(&after, "New Ghostbusters II")["runs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            game(&after, "Mega Man 6")["marathon_ms"],
+            2_894_000,
+            "the marathon's time, not his own Any% run"
+        );
     }
 
     /// The race is filed under the same category as every practice run of
@@ -1414,7 +1891,7 @@ mod tests {
             since_ms: since,
         };
         let rts = |live: Option<&db::MarathonNow>, rows: &[db::OtherRun]| {
-            big20_prep(&[], rows, &cfg, live)
+            big20_prep(&[], rows, &cfg, live, "2026-10-10")
         };
 
         // The race is the run on the race's date, and only that one.
@@ -1554,6 +2031,21 @@ fn season_baseline(
     }
 }
 
+/// Which season (index into `spans`) his sum of best read off the layout
+/// belongs to: the one it was read in. A reading with no recorded time
+/// (stored before the bot kept one) is the latest season's, which is what
+/// the page assumed before; the next reading stamps it. So when he resets
+/// his splits file and a new season starts, last season's sum of best is
+/// not shown beside this season's golds as "his season sum of best".
+fn sob_season(read_at: Option<i64>, spans: &[(i64, i64)]) -> Option<usize> {
+    match read_at {
+        Some(at) => spans
+            .iter()
+            .position(|(from, until)| at >= *from && at < *until),
+        None => spans.len().checked_sub(1),
+    }
+}
+
 fn now_name(raw: &str, tracked: &str) -> String {
     let base = tracked.split(" (").next().unwrap_or(tracked).trim();
     if crate::board::game_matches(raw, tracked) {
@@ -1568,7 +2060,7 @@ fn now_name(raw: &str, tracked: &str) -> String {
 
 #[cfg(test)]
 mod season_tests {
-    use super::{season_baseline, season_spans};
+    use super::{season_baseline, season_spans, sob_season};
 
     #[test]
     fn seasons_split_time_at_each_start_that_has_begun() {
@@ -1603,6 +2095,18 @@ mod season_tests {
             Some(700_000)
         );
     }
+
+    /// His sum of best goes with the season it was read in: read last
+    /// season, it is not "his season sum of best" in this one. A reading
+    /// from before the bot stamped them stays with the latest season.
+    #[test]
+    fn a_sum_of_best_belongs_to_the_season_it_was_read_in() {
+        let spans = [(0, 100), (100, i64::MAX)];
+        assert_eq!(sob_season(Some(50), &spans), Some(0));
+        assert_eq!(sob_season(Some(150), &spans), Some(1));
+        assert_eq!(sob_season(None, &spans), Some(1));
+        assert_eq!(sob_season(None, &[(0, i64::MAX)]), Some(0));
+    }
 }
 
 #[cfg(test)]
@@ -1620,5 +2124,42 @@ mod now_name_tests {
             now_name("Some Game Nobody Listed", t),
             "Some Game Nobody Listed"
         );
+    }
+}
+
+#[cfg(test)]
+mod feed_format_tests {
+    use crate::timeparse::format_ms;
+
+    /// latest.json's formatted twins (scripts/api-latest.jq) say a time the
+    /// way the page and LiveSplit do: cut to the tenth, not rounded. They
+    /// rounded, so 11:49.16 was "11:49.1" on the page and "11:49.2" in the
+    /// feed, and the world record differed by a tenth between the two.
+    /// Only times between a minute and an hour, where the two formats agree
+    /// on shape (under a minute and over an hour they lay digits out
+    /// differently); runs jq when it is installed (CI has it), else passes.
+    #[test]
+    fn the_feed_cuts_a_time_of_minutes_to_the_tenth_as_the_page_does() {
+        let src = include_str!("../scripts/api-latest.jq");
+        let start = src.find("def fmt:").expect("api-latest.jq defines fmt");
+        let end = src[start..].find(" end) end;").expect("fmt ends") + start + " end) end;".len();
+        let times = [709_160_i64, 692_183, 695_100, 735_499, 60_050];
+        let program = format!("{} {:?} | map(fmt)", &src[start..end], times);
+        let out = match std::process::Command::new("jq")
+            .arg("-nc")
+            .arg(&program)
+            .output()
+        {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => panic!("jq failed: {}", String::from_utf8_lossy(&o.stderr)),
+            Err(_) => {
+                eprintln!("jq not installed; skipping");
+                return;
+            }
+        };
+        let got: Vec<String> = serde_json::from_slice(&out.stdout).expect("jq printed a list");
+        let want: Vec<String> = times.iter().map(|&ms| format_ms(ms)).collect();
+        assert_eq!(got, want);
+        assert_eq!(got[0], "11:49.1");
     }
 }

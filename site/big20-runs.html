@@ -12,6 +12,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230c0e14'/%3E%3Crect x='2' y='6' width='12' height='4' rx='1' fill='%233987e5'/%3E%3Crect x='4' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3Crect x='10' y='7' width='2' height='2' fill='%23eef0f6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Silkscreen&family=Martian+Mono:wght@400;600&display=swap">
 <style>
   :root {
@@ -104,7 +105,10 @@ const key = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '');
 const games = D.games || [];
 // Newest run first, like the Arcathlon pages: the run he just made is the
 // one a reader came to see.
-const runs = (D.run_throughs || []).slice().sort((a, b) => b.started_at_ms - a.started_at_ms);
+// The race itself leads, whenever it is: it is the run the page is for once
+// it is run, and on a phone the newest columns are the only ones in view.
+const runs = (D.run_throughs || []).slice()
+  .sort((a, b) => (b.race - a.race) || (b.started_at_ms - a.started_at_ms));
 document.title = D.title;
 document.getElementById('title').textContent = D.title;
 // The race itself (the run on the race's date) is a column like the others,
@@ -112,7 +116,7 @@ document.getElementById('title').textContent = D.title;
 const nPractice = runs.filter(r => !r.race).length;
 const raced = runs.some(r => r.race);
 document.getElementById('sub').textContent = runs.length
-  ? `${nPractice} practice run${nPractice === 1 ? '' : 's'} of the twenty${raced ? ' and the race' : ''}, newest first · each cell is the game's time inside that run`
+  ? `${raced ? 'The race, then ' : ''}${nPractice} practice run${nPractice === 1 ? '' : 's'} of the twenty, newest first · each cell is the game's time inside that run`
   : 'No full run recorded yet.';
 
 const segOf = (run, game) => (run.segments || []).find(s => key(s.game) === key(game));

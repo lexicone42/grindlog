@@ -25,6 +25,7 @@
 /site/rando/
 /site/game/
 /site/big20/
+/site/generated-pages.txt*
 
 # Local screenshots / scratch — but the glyph reader's test crops are kept
 *.png
