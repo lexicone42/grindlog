@@ -521,6 +521,10 @@ const TITLE_VOTES: u32 = 3;
 /// not be revived by one stray misread of a later one.
 const TITLE_MEMORY_MS: i64 = 15 * 60 * 1000;
 
+/// How many passes a category line nobody has met — not the game's own, not
+/// a spelling in use — has to read on before it is believed.
+const MET_PASSES: i64 = 3;
+
 /// Words a header prints when it is a category and not a game: a pane of
 /// one row read "Traditional" for its title (Mini Putt's), and a title
 /// that reads as a category names no game.
@@ -555,6 +559,14 @@ const CATEGORY_WORDS: [&str; 10] = [
 /// letters or without a three-letter word; one that reads as a category
 /// ("Traditional", anything with a percent sign); and any header over
 /// fewer than two split rows.
+///
+/// A reading the dictionary of known games (`crate::known`) can place is a
+/// vote for that game under the dictionary's spelling, whatever the pane
+/// did to it: "te Mano s Za if Dashl" is Celeste Mario's Zap n Dash,
+/// "Foster s Quast" is Fester's Quest. A reading two known games fit
+/// ("Quest"), or one too weak for the dictionary ("to Za fu Dashl"), is the
+/// game this pane was last named as when it fits that one, and nothing
+/// otherwise; a `[[games]]` board's clipped name ("thion 2") is nothing.
 #[derive(Debug, Default)]
 pub struct TitleVote {
     clusters: Vec<Cluster>,
@@ -572,20 +584,34 @@ pub struct TitleVote {
     /// and the race's goals: what a line read off a pane is snapped to, and
     /// what a header that is really a category line is refused as.
     known_categories: Vec<(String, i64)>,
-    /// Games already in the database under a free title: a name the vote
-    /// settles on within a fifth of its length of one of these (the fold)
-    /// is filed under that spelling, so one game keeps one history across
-    /// days however the pane damaged its header today.
-    known: Vec<String>,
+    /// The games a damaged header may be read as: the rosters', the curated
+    /// list's and the database's well-evidenced names, so one game keeps
+    /// one history across days however the pane damaged its header today.
+    games: crate::known::Known,
+    /// The known game the dictionary last placed a settled reading on, and
+    /// when: what a reading too weak for the dictionary is measured against.
+    /// Only a reading the dictionary placed, or all but placed, renews it,
+    /// so a pane that moved on to a game nobody lists is not held for longer
+    /// than the vote's memory by readings that merely resemble the old one.
+    pane: Option<(String, i64)>,
 }
 
 #[derive(Debug)]
 struct Cluster {
+    /// The dictionary's name, when the readings are a known game's.
+    known: Option<String>,
     stem: String,
     sequel: Option<u32>,
     spellings: std::collections::HashMap<String, u32>,
     categories: std::collections::HashMap<String, u32>,
     votes: u32,
+    /// The passes the rosters named this game on the pane, for a game its
+    /// roster gives no category: counted with the votes for naming the game
+    /// and for what its category is, so a game's clean reads (the roster's
+    /// road) and its damaged ones (the vote's) are one tally. Not for
+    /// [`TitleVote::settled`], which is the vote's own word against the
+    /// matcher's.
+    roster_votes: u32,
     last_ms: i64,
 }
 
@@ -603,7 +629,7 @@ impl TitleVote {
         self.clusters
             .retain(|c| at_ms - c.last_ms <= TITLE_MEMORY_MS);
         let title = title.map(str::trim).filter(|t| !t.is_empty())?;
-        if !plausible_game_title(title, rows, cfg) {
+        if !could_be_another_game(title, rows, cfg) {
             return None;
         }
         // A header that reads as a category the database holds or a goal of
@@ -616,19 +642,206 @@ impl TitleVote {
         {
             return None;
         }
-        if self.continuity(title, at_ms).is_some() {
+        use crate::known::Snap;
+        let pane = self.pane_game(at_ms);
+        // A name the database gave is evidence, not a spelling anybody
+        // checked: what the rosters or the dictionary named this pane
+        // minutes ago speaks before it.
+        let snap = match self.games.snap(title) {
+            Snap::Whole(i) | Snap::Piece(i)
+                if self.games.game(i).database
+                    && (self.continuity(title, at_ms).is_some()
+                        || pane.is_some_and(|p| p != i && self.games.still(title, p))) =>
+            {
+                Snap::Unknown
+            }
+            snap => snap,
+        };
+        // A known game's name read whole is that game, whatever the rosters
+        // named this pane before; anything less and the rosters' memory of
+        // the pane speaks first.
+        if !matches!(snap, Snap::Whole(_)) && self.continuity(title, at_ms).is_some() {
             return None;
         }
-        let (stem, sequel) = crate::roster::fold_title(title);
+        // The known game the reading is a vote for, and whether the
+        // dictionary placed it alone or the pane's memory had to.
+        let (known, by_memory) = match snap {
+            Snap::Whole(i) | Snap::Piece(i) => (Some(i), false),
+            // Damage, and nobody's in particular unless the pane says whose.
+            Snap::Several(fits) => (Some(pane.filter(|p| fits.contains(p))?), true),
+            Snap::Unknown => {
+                match pane.filter(|p| {
+                    self.games.still(title, *p) || self.games.is_category_line_of(title, *p)
+                }) {
+                    Some(p) => (Some(p), true),
+                    // Some known game's category line, on a pane not named
+                    // as it: still a category line, and no game.
+                    None if self.games.category_line(title).is_some() => return None,
+                    None => (None, false),
+                }
+            }
+        };
+        let known = match known {
+            // A board's name, clipped ("thion 2"): the board, not a game.
+            Some(i) if self.games.game(i).alias => return None,
+            Some(i) => Some(self.games.game(i).name.clone()),
+            None if !plausible_spelling(title) => return None,
+            None => None,
+        };
+        let (stem, sequel) = crate::roster::fold_title(known.as_deref().unwrap_or(title));
         if stem.is_empty() {
             return None;
         }
-        let spelling = display_spelling(title, sequel);
+        let spelling = known
+            .clone()
+            .unwrap_or_else(|| display_spelling(title, sequel));
         // The category as it will be filed: letters, digits and the percent
         // sign, single spaces. OCR's damage to a category is its punctuation
         // ("Any% No 'Wild Warp"), and a stray mark must not make a spelling
-        // of its own that wins a tie by being longer.
-        let category = subtitle
+        // of its own that wins a tie by being longer. Then snapped to a
+        // spelling in use, the game's own first: the vote's categories were
+        // the one place a line was filed as read, and "NTSC Giitchless is",
+        // "Any% c" and "Celuxe" were each a category of their game.
+        let category = self.vote_line(known.as_deref(), subtitle);
+        // Within a fifth of its length of any spelling the cluster has seen:
+        // a header clipped at the left ("rystalis", "ystalis", "ystalls")
+        // drifts two edits from the first reading and one from the last, and
+        // compared with the first alone the clipped readings of one game made
+        // three games of it. A known game's readings are one cluster by name.
+        let i = match self.clusters.iter().position(|c| match &known {
+            Some(k) => c.known.as_ref() == Some(k),
+            None => {
+                c.known.is_none()
+                    && c.sequel == sequel
+                    && (c.stem == stem
+                        || board::edit_close(&c.stem, &stem)
+                        || c.spellings
+                            .keys()
+                            .any(|s| board::edit_close(&crate::roster::fold_title(s).0, &stem)))
+            }
+        }) {
+            Some(i) => i,
+            None => {
+                self.clusters.push(Cluster {
+                    known: known.clone(),
+                    stem: stem.clone(),
+                    sequel,
+                    spellings: Default::default(),
+                    categories: Default::default(),
+                    votes: 0,
+                    roster_votes: 0,
+                    last_ms: at_ms,
+                });
+                self.clusters.len() - 1
+            }
+        };
+        let c = &mut self.clusters[i];
+        *c.spellings.entry(spelling).or_insert(0) += 1;
+        if let Some(cat) = category {
+            *c.categories.entry(cat).or_insert(0) += 1;
+        }
+        c.votes += 1;
+        // The pane was named as this game minutes ago: that stands in for
+        // the passes a reading otherwise has to repeat on.
+        if by_memory {
+            c.votes = c.votes.max(TITLE_VOTES);
+        }
+        c.last_ms = at_ms;
+        if c.votes + c.roster_votes < TITLE_VOTES {
+            return None;
+        }
+        // The memory runs from a reading the dictionary placed, or one it
+        // all but did (`Known::nearly`): on 2026-10-27 the pane read
+        // Celeste Mario's Zap n Dash clean four times in seven hours, and
+        // a memory only those renewed ran out between them.
+        if let Some(k) = &known {
+            if !by_memory
+                || self
+                    .games
+                    .named(k)
+                    .is_some_and(|i| self.games.nearly(title, i))
+            {
+                self.pane = Some((k.clone(), at_ms));
+            }
+        }
+        let c = &self.clusters[i];
+        Some(self.resolve(c))
+    }
+
+    /// The known game this pane was last named as within the vote's memory,
+    /// by the dictionary or by the rosters, whichever was later.
+    fn pane_game(&self, at_ms: i64) -> Option<usize> {
+        let fresh = |t: i64| at_ms - t <= TITLE_MEMORY_MS;
+        let voted = self.pane.as_ref().filter(|(_, t)| fresh(*t));
+        let roster = self.roster_seen.as_ref().filter(|(_, _, t)| fresh(*t));
+        let name = match (voted, roster) {
+            (Some((v, vt)), Some((r, _, rt))) => {
+                if vt >= rt {
+                    v
+                } else {
+                    r
+                }
+            }
+            (Some((v, _)), None) => v,
+            (None, Some((r, _, _))) => r,
+            (None, None) => return None,
+        };
+        self.games.named(name)
+    }
+
+    /// What a cluster with enough votes names. A known game is itself,
+    /// spelled as the dictionary spells it — filed as the rosters file it
+    /// when they list it under a category of their own (the race), so a
+    /// game has one answer whether its header read clean (the roster
+    /// matcher) or damaged (here), and under the line read below the header
+    /// otherwise: a curated title, and a game of an Arcathlon, whose roster
+    /// has no category to give and whose clean header the gate files under
+    /// that line too (`app::apply_identity`). A spelling nobody knows, three
+    /// readings agreeing on it, within a third of its length of exactly one
+    /// game of the race, is that game ("MONSIer rary" is Monster Party,
+    /// which the matcher could not place from one read); else it is the
+    /// spelling read most. One answer for the pass that settles the vote
+    /// and for every later pass that asks what settled: the second Monster
+    /// Party run was filed under the raw spelling by the latter while the
+    /// first had the game.
+    fn resolve(&self, c: &Cluster) -> (String, Option<String>) {
+        if let Some(i) = c.known.as_deref().and_then(|k| self.games.named(k)) {
+            let g = self.games.game(i);
+            return match &g.roster {
+                // A roster with a category of its own (the race) files the
+                // game under it; an event that gives its games none (an
+                // Arcathlon) leaves the game under the line his pane prints,
+                // as a curated title is. One of the game's own categories
+                // is never noise, on however few of the passes it read: a
+                // damaged Kid Icarus header whose "Any%" stopped reading
+                // went to `other_category` once the passes without it
+                // outnumbered the passes with.
+                Some(Some(category)) => (g.name.clone(), Some(category.clone())),
+                Some(None) | None => (g.name.clone(), Self::line_read(g, c)),
+            };
+        }
+        let name = c.name();
+        if let Some(near) = crate::roster::near_race_game(&name) {
+            return near;
+        }
+        (name, c.category())
+    }
+
+    /// The line a known game's cluster has read under its header: the one
+    /// read most, or the game's own category read most.
+    fn line_read(g: &crate::known::Game, c: &Cluster) -> Option<String> {
+        c.category().or_else(|| {
+            let mut own = c.categories.clone();
+            own.retain(|k, _| g.categories.contains(k));
+            most_read(&own)
+        })
+    }
+
+    /// The line under a header as a vote for the game's category: letters,
+    /// digits and the percent sign, single spaces, three letters at least,
+    /// snapped to a spelling in use, the game's own first.
+    fn vote_line(&self, known: Option<&str>, subtitle: Option<&str>) -> Option<String> {
+        subtitle
             .map(|s| {
                 s.chars()
                     .map(|c| {
@@ -643,67 +856,30 @@ impl TitleVote {
                     .collect::<Vec<_>>()
                     .join(" ")
             })
-            .filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() >= 3);
-        // Within a fifth of its length of any spelling the cluster has seen:
-        // a header clipped at the left ("rystalis", "ystalis", "ystalls")
-        // drifts two edits from the first reading and one from the last, and
-        // compared with the first alone the clipped readings of one game made
-        // three games of it.
-        let i = match self.clusters.iter().position(|c| {
-            c.sequel == sequel
-                && (c.stem == stem
-                    || board::edit_close(&c.stem, &stem)
-                    || c.spellings
-                        .keys()
-                        .any(|s| board::edit_close(&crate::roster::fold_title(s).0, &stem)))
-        }) {
-            Some(i) => i,
-            None => {
-                self.clusters.push(Cluster {
-                    stem: stem.clone(),
-                    sequel,
-                    spellings: Default::default(),
-                    categories: Default::default(),
-                    votes: 0,
-                    last_ms: at_ms,
-                });
-                self.clusters.len() - 1
-            }
-        };
-        let c = &mut self.clusters[i];
-        *c.spellings.entry(spelling).or_insert(0) += 1;
-        if let Some(cat) = category {
-            *c.categories.entry(cat).or_insert(0) += 1;
-        }
-        c.votes += 1;
-        c.last_ms = at_ms;
-        if c.votes < TITLE_VOTES {
-            return None;
-        }
-        let c = &self.clusters[i];
-        Some(self.resolve(c))
+            .filter(|s| s.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+            .map(|s| self.settle_line(known, &s, false))
     }
 
-    /// What a cluster with enough votes names: a spelling three readings
-    /// agree on, within a third of its length of exactly one game of the
-    /// race, is that game ("MONSIer rary" is Monster Party, which the
-    /// matcher could not place from one read); else a name the database
-    /// already holds within the fold's distance, spelled as the database
-    /// has it; else the spelling read most. One answer for the pass that
-    /// settles the vote and for every later pass that asks what settled:
-    /// the second Monster Party run was filed under the raw spelling by the
-    /// latter while the first had the game.
-    fn resolve(&self, c: &Cluster) -> (String, Option<String>) {
-        let name = c.name();
-        if let Some(near) = crate::roster::near_race_game(&name) {
-            return near;
+    /// The category the passes so far have read under the header of known
+    /// game `game`, whose roster gives it none — the roster's passes and
+    /// the vote's in one tally, once there are enough of them. What the
+    /// gate files such a game under whichever road named it this pass: on
+    /// 2026-11-05 a Gargoyle's Quest II header the matcher read clean stood
+    /// over "Ary", "Ary is" and "Ary%" on two dozen passes, each a category
+    /// of the run that closed on it, while the same line under a damaged
+    /// header was outvoted to the game's "Any%".
+    pub fn tallied_category(&self, game: &str) -> Option<String> {
+        let g = self.games.game(self.games.named(game)?);
+        if matches!(g.roster, Some(Some(_))) {
+            return None;
         }
-        let (stem, sequel) = crate::roster::fold_title(&name);
-        let known = self.known.iter().find(|k| {
-            let (ks, kq) = crate::roster::fold_title(k);
-            kq == sequel && (ks == stem || board::edit_close(&ks, &stem))
-        });
-        (known.cloned().unwrap_or(name), c.category())
+        let c = self
+            .clusters
+            .iter()
+            .find(|c| c.known.as_deref() == Some(game))?;
+        (c.votes + c.roster_votes >= TITLE_VOTES)
+            .then(|| Self::line_read(g, c))
+            .flatten()
     }
 
     /// The game the latest cluster with enough votes names, if any, whether
@@ -725,7 +901,53 @@ impl TitleVote {
         subtitle: Option<&str>,
         at_ms: i64,
     ) {
+        // Another game than the one last named: the line under the last
+        // one's header is not this one's. Fester's Quest's "NTSC
+        // Glitchless" was Kid Icarus's category until its own line read.
+        if self.roster_seen.as_ref().is_some_and(|(n, _, _)| n != name) {
+            self.roster_subtitle = None;
+            self.roster_line = None;
+        }
         self.roster_seen = Some((name.to_string(), category.map(str::to_string), at_ms));
+        // A game the roster gives no category (an Arcathlon's) is filed
+        // under the line his pane prints: this pass is a vote for the game
+        // and for that line, beside the passes the vote placed itself.
+        if category.is_none()
+            && self
+                .games
+                .named(name)
+                .is_some_and(|i| !self.games.game(i).alias)
+        {
+            let line = self.vote_line(Some(name), subtitle);
+            let i = match self
+                .clusters
+                .iter()
+                .position(|c| c.known.as_deref() == Some(name))
+            {
+                Some(i) => i,
+                None => {
+                    let (stem, sequel) = crate::roster::fold_title(name);
+                    self.clusters.push(Cluster {
+                        known: Some(name.to_string()),
+                        stem,
+                        sequel,
+                        spellings: Default::default(),
+                        categories: Default::default(),
+                        votes: 0,
+                        roster_votes: 0,
+                        last_ms: at_ms,
+                    });
+                    self.clusters.len() - 1
+                }
+            };
+            let c = &mut self.clusters[i];
+            *c.spellings.entry(name.to_string()).or_insert(0) += 1;
+            if let Some(line) = line {
+                *c.categories.entry(line).or_insert(0) += 1;
+            }
+            c.roster_votes += 1;
+            c.last_ms = at_ms;
+        }
         if let Some(s) = subtitle
             .map(board::normalise_title)
             .filter(|s| !s.is_empty())
@@ -733,11 +955,54 @@ impl TitleVote {
             self.roster_subtitle = Some(s);
             // Settled through the dictionary first: a session whose first
             // legible read was "Tradrional" must not remember that spelling.
-            self.roster_line = subtitle
+            let line = subtitle
                 .map(display_category)
                 .filter(|l| !l.is_empty())
-                .map(|l| self.known_spelling(&l).unwrap_or(l));
+                .map(|l| self.settle_line(Some(name), &l, true));
+            // And a line nobody has met does not displace the one this
+            // pane has been reading (`file_category`, which asks for that
+            // line on the same pass, after this): "ott" under a clean R.C.
+            // Pro-Am header was remembered here first and handed back there.
+            // This reading is the one `file_category` is about to count.
+            let unmet = |l: &String| {
+                let i = self.games.named(name);
+                i.is_some_and(|i| !self.games.game(i).categories.is_empty())
+                    && i.and_then(|i| self.own_category(i, l)).is_none()
+                    && !self
+                        .known_categories
+                        .iter()
+                        .any(|(k, n)| k == l && n.saturating_add(1) >= MET_PASSES)
+            };
+            if self.roster_line.is_none() || !line.as_ref().is_some_and(unmet) {
+                self.roster_line = line;
+            }
         }
+    }
+
+    /// [`roster_line`](Self::roster_line), when the rosters' memory of the
+    /// pane is of `game`: the line under another game's header is no
+    /// category of this one.
+    pub fn line_of(&self, game: &str, at_ms: i64) -> Option<&str> {
+        self.roster_seen
+            .as_ref()
+            .filter(|(n, _, _)| n == game)
+            .and_then(|_| self.roster_line(at_ms))
+    }
+
+    /// The game this pane was last named as, when `title` is a piece of
+    /// several known games and that game is one of them: "Quest" is Fester's
+    /// Quest and Gargoyle's Quest II alike, the roster matcher answers with
+    /// the one that has no numeral to lose, and on a pane named Gargoyle's
+    /// Quest II a minute ago that answer moved an open run to another game.
+    /// With what the rosters file the game under.
+    pub fn remembered(&self, title: &str, at_ms: i64) -> Option<(String, Option<String>)> {
+        let crate::known::Snap::Several(fits) = self.games.snap(title) else {
+            return None;
+        };
+        let g = self
+            .games
+            .game(self.pane_game(at_ms).filter(|p| fits.contains(p))?);
+        (!g.alias).then(|| (g.name.clone(), g.roster.clone().flatten()))
     }
 
     /// The line read under the roster-named header, as read: what a run of
@@ -841,18 +1106,102 @@ impl TitleVote {
                 return l.to_string();
             }
         }
-        self.known_spelling(line)
-            .unwrap_or_else(|| line.to_string())
+        self.settle_line(None, line, true)
     }
 
-    /// The games the database already holds under free titles.
-    pub fn know(&mut self, names: Vec<String>) {
-        self.known = names;
+    /// The line read under the header of `game`, one of the race's, as a
+    /// run of it is filed once the race is over: counted into the tally,
+    /// then one of the game's own categories when it is a clipped or
+    /// damaged read of one (`assets/games.toml`), else a spelling in use.
+    /// A line nobody has met — not the game's, and read on fewer than three
+    /// passes — does not displace the line this pane has been reading:
+    /// Moon Crystal's "Any%" came back "Ary", "ott" and "2h" once each, on
+    /// the pass a run happened to close on, and each was a category.
+    pub fn file_category(&mut self, game: &str, line: &str, at_ms: i64) -> String {
+        let line = repair_percent(line);
+        self.note_category(&line);
+        let own = self.games.named(game);
+        if let Some(c) = own.and_then(|i| self.own_category(i, &line)) {
+            return c;
+        }
+        let settled = self.settle_category(&line);
+        let curated = own.is_some_and(|i| !self.games.game(i).categories.is_empty());
+        let met = self
+            .known_categories
+            .iter()
+            .any(|(k, n)| *k == settled && *n >= MET_PASSES);
+        if curated && !met {
+            if let Some(l) = self.line_of(game, at_ms) {
+                return l.to_string();
+            }
+        }
+        settled
+    }
+
+    /// The category of known game `i` a line reads as, with or without a
+    /// scrap after it. Against a category of several words the scrap may
+    /// be anything short ("ys One loop 274 Tracks WW" is R.C. Pro-Am's
+    /// "Any% One Loop 24 Tracks"); against one word, only what
+    /// [`without_scrap`] drops, so "Any% NMG" of a game listed with "Any%"
+    /// is not "Any%".
+    fn own_category(&self, i: usize, line: &str) -> Option<String> {
+        self.games
+            .category_of(i, line)
+            .or_else(|| {
+                let (rest, last) = line.rsplit_once(' ')?;
+                if last.chars().count() > 3 {
+                    return None;
+                }
+                let c = self.games.category_of(i, rest)?;
+                (c.contains(' ') || without_scrap(line).is_some()).then_some(c)
+            })
+            .map(str::to_string)
+    }
+
+    /// A line as it is filed: its percent sign repaired; then the game's own
+    /// category when the game is known and lists one the line reads as;
+    /// then the best-attested spelling in use — a piece of one counting as
+    /// it only where `pieces` says the pane is a roster game's, whose lines
+    /// that dictionary was built for: "Glitchless" under a header nobody
+    /// lists is not "Glitchless Deluxe"; then, a scrap of three characters
+    /// or fewer dropped from its end ("NTSC Giitchless is", "Any% we",
+    /// "Any% 23" — the attempt counter beside it), a spelling in use that
+    /// the rest is the whole of; else as read.
+    fn settle_line(&self, game: Option<&str>, line: &str, pieces: bool) -> String {
+        let line = repair_percent(line);
+        if let Some(c) = game
+            .and_then(|g| self.games.named(g))
+            .and_then(|i| self.own_category(i, &line))
+        {
+            return c;
+        }
+        let in_use = |s: &str, pieces: bool| {
+            if pieces {
+                return self.known_spelling(s);
+            }
+            self.known_categories
+                .iter()
+                .filter(|(k, _)| whole_category(s, k))
+                .max_by_key(|(k, n)| (*n, k.chars().count()))
+                .map(|(k, _)| k.clone())
+        };
+        if let Some(k) = in_use(&line, pieces) {
+            return k;
+        }
+        without_scrap(&line)
+            .and_then(|s| in_use(&s, false))
+            .unwrap_or(line)
+    }
+
+    /// The games a damaged header may be read as (`crate::known`).
+    pub fn know_games(&mut self, games: crate::known::Known) {
+        self.games = games;
     }
 
     /// The tracked game is back: whatever was being voted on is over.
     pub fn clear(&mut self) {
         self.clusters.clear();
+        self.pane = None;
     }
 }
 
@@ -866,7 +1215,7 @@ impl Cluster {
     /// fewer than half the votes is noise over nothing, not a category.
     fn category(&self) -> Option<String> {
         let read: u32 = self.categories.values().sum();
-        (read * 2 >= self.votes)
+        (read * 2 >= self.votes + self.roster_votes)
             .then(|| most_read(&self.categories))
             .flatten()
     }
@@ -948,6 +1297,66 @@ pub fn same_category(read: &str, of: &str) -> bool {
     !x.is_empty() && (x == y || board::edit_close(&x, &y) || fragment)
 }
 
+/// Is a category line `read` the whole of the category `of`: equal or
+/// within the fold's distance, never a piece of it.
+fn whole_category(read: &str, of: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '%')
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let (x, y) = (norm(read), norm(of));
+    !x.is_empty() && (x == y || board::edit_close(&x, &y))
+}
+
+/// A category line with the percent sign of "Any%" put back. The sign is
+/// what OCR damages: Moon Crystal's and Uninvited's "Any%" was filed as
+/// "Any", "Anys", "Anye", "Any%o" and "Any %" — 120 rows of them — and a
+/// four-letter word one edit from another is not within the fold's
+/// distance, so the dictionary never saw them as one category. The word
+/// "Any" alone or with up to two characters after it is "Any%" (no
+/// category is called anything else that starts so), and a scrap that
+/// starts with the sign ("%", "%o") after it is the sign.
+pub fn repair_percent(line: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut repaired = false;
+    for w in line.split_whitespace() {
+        if repaired && w.starts_with('%') && w.chars().count() <= 2 {
+            repaired = false;
+            continue;
+        }
+        repaired = false;
+        let lower = w.to_ascii_lowercase();
+        if lower.starts_with("any") && w.chars().count() <= 5 {
+            out.push("Any%".to_string());
+            repaired = true;
+        } else {
+            out.push(w.to_string());
+        }
+    }
+    out.join(" ")
+}
+
+/// A line less a last word of three characters or fewer, when what is left
+/// still reads: the scrap OCR adds past the end of a category ("is", "c",
+/// "we", "G7") or the attempt counter beside it ("23"). Not a word in
+/// capitals or a player count: that is how a category is qualified ("Any%
+/// NMG", "Any% 2P", "Any% NG+", Excitebike's "Selection A"), and dropping
+/// it filed each of those as "Any%".
+fn without_scrap(line: &str) -> Option<String> {
+    let (rest, last) = line.rsplit_once(' ')?;
+    let capitals = last.chars().all(|c| c.is_ascii_uppercase());
+    let players = last
+        .strip_suffix('P')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    (last.chars().count() <= 3
+        && !capitals
+        && !players
+        && rest.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+        .then(|| rest.to_string())
+}
+
 /// A damaged read of the tracked game's own header: a word of four letters
 /// equal or edit-close to one of the tracked game's name. "Ninja (NCO",
 /// "Gaiden (NEO)" and "Ninja Gaigen (NTO" were read three times each on a
@@ -970,13 +1379,16 @@ pub fn looks_like_tracked_name(title: &str, cfg: &Config) -> bool {
         .any(|w| w.chars().count() >= 4 && own.iter().any(|o| o == w || board::edit_close(o, w)))
 }
 
+#[cfg(test)]
 fn plausible_game_title(title: &str, rows: usize, cfg: &Config) -> bool {
-    if rows < 2 {
-        return false;
-    }
-    if title.contains('%') {
-        return false;
-    }
+    could_be_another_game(title, rows, cfg) && plausible_spelling(title)
+}
+
+/// The shape a title nobody knows must have to be a game's name. A known
+/// game's name needs none of it: "R.C. Pro-Am" has no word of four letters,
+/// and read clean on hundreds of passes it was refused while its damaged
+/// reads ("RC ProAn") got through.
+fn plausible_spelling(title: &str) -> bool {
     let letters = title.chars().filter(|c| c.is_alphabetic()).count();
     if letters < 5 {
         return false;
@@ -1011,6 +1423,20 @@ fn plausible_game_title(title: &str, rows: usize, cfg: &Config) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// Is this header neither the tracked game's, nor a board's, nor one the
+/// rosters name, over a pane of at least two rows, and no category?
+fn could_be_another_game(title: &str, rows: usize, cfg: &Config) -> bool {
+    if rows < 2 {
+        return false;
+    }
+    if title.contains('%') {
+        return false;
+    }
+    let norm = board::normalise_title(title);
+    let words: Vec<&str> = norm.split(' ').filter(|w| !w.is_empty()).collect();
     if board::game_matches(title, &cfg.game.name)
         || board::title_is_fragment_of(title, &cfg.game.name)
     {
@@ -1317,7 +1743,14 @@ mod tests {
         );
         // Known to the database as "Crystalis (NES)": filed under that.
         let mut v = TitleVote::default();
-        v.know(vec!["Crystalis (NES)".into()]);
+        let mut known = crate::known::Known::default();
+        known.admit(vec![crate::known::Evidence {
+            name: "Crystalis (NES)".into(),
+            runs: 4,
+            sessions: 2,
+            finished: 4,
+        }]);
+        v.know_games(known);
         for t in 0..3 {
             v.observe(Some("rystalis"), sub, 8, &cfg, t * 60_000);
         }
@@ -1883,5 +2316,619 @@ mod observed {
             f.recognise("Duck Tales 2").map(|(g, _)| g).as_deref(),
             Some("Duck Tales 2")
         );
+    }
+}
+
+#[cfg(test)]
+mod known_games {
+    use super::*;
+    use crate::known::Known;
+
+    fn cfg() -> Config {
+        let mut c = Config::for_test_with_min_final(1);
+        c.game.name = "Ninja Gaiden (NES)".into();
+        c.game.category = "Any%".into();
+        c
+    }
+
+    fn vote() -> TitleVote {
+        let mut v = TitleVote::default();
+        v.know_games(Known::shipped().with_aliases(["Arcathlon", "Big 20 #23 run"].into_iter()));
+        v.know_categories(vec![("Any%".into(), 3000), ("Traditional".into(), 400)]);
+        v
+    }
+
+    const MIN: i64 = 60_000;
+
+    fn named(game: &str, category: &str) -> Option<(String, Option<String>)> {
+        Some((game.to_string(), Some(category.to_string())))
+    }
+
+    /// A known game's header names it under the dictionary's spelling,
+    /// apostrophe and all, with its own category — on the third pass as any
+    /// title is. A game a roster lists goes the roster road while the
+    /// matcher can place the reading, and the vote stands aside: Arcathlon
+    /// #10 put R.C. Pro-Am, Fester's Quest and Gargoyle's Quest II on one,
+    /// and what a run of them is filed under is decided at the gate
+    /// (`app::known_games_tests`), from the roster's name and the pane's
+    /// line. The vote still names what the matcher cannot place.
+    #[test]
+    fn a_known_games_header_is_filed_under_the_dictionarys_spelling() {
+        let cfg = cfg();
+        let roster = |t: &str| crate::roster::canonical_foreign(t);
+        let listed = |g: &str| Some((g.to_string(), None));
+        let mut v = vote();
+        let sub = Some("One Loop (24 Tracks)");
+        for (i, t) in ["R.C. Pro-Am", "RC. Pro-Am", "RC ProAn"].iter().enumerate() {
+            assert_eq!(roster(t), listed("R.C. Pro-Am"), "{t:?}");
+            assert_eq!(v.observe(Some(t), sub, 8, &cfg, i as i64 * MIN), None);
+        }
+        assert_eq!(v.settled(), None);
+        // Nobody knows "X.Y. Ab-Cd": the shape a title needs still holds.
+        let mut v = vote();
+        for i in 0..5 {
+            assert_eq!(v.observe(Some("X.Y. Ab-Cd"), sub, 8, &cfg, i * MIN), None);
+        }
+        let mut v = vote();
+        let reads = [
+            ("Foster's Quast", "NTSC Giitchless is"),
+            ("Fosters Quast", "NISC Glitchlass 2d"),
+            ("Fustur s Quast", "NTSC Gittchiess"),
+        ];
+        for (i, (t, s)) in reads.iter().enumerate() {
+            assert_eq!(roster(t), listed("Fester's Quest"), "{t:?}");
+            let got = v.observe(Some(t), Some(s), 8, &cfg, i as i64 * MIN);
+            assert_eq!(got, None, "{t:?}");
+        }
+        // Past the matcher, the vote: Kid Icarus as 2026-11-05 read it, the
+        // lines under it damaged, is Kid Icarus under its own "Any%".
+        let ki = named("Kid Icarus", "Any%");
+        let mut v = vote();
+        let reads = [
+            ("Kus Icarus", "Any%o"),
+            ("Kus Icarus", "Any% c"),
+            ("Kus Icarus", "An y%o 1"),
+            ("Kus Icarus", "Any %"),
+        ];
+        for (i, (t, s)) in reads.iter().enumerate() {
+            assert_eq!(roster(t), None, "{t:?}");
+            let got = v.observe(Some(t), Some(s), 8, &cfg, i as i64 * MIN);
+            assert_eq!(got, if i >= 2 { ki.clone() } else { None }, "{t:?}");
+        }
+        assert_eq!(v.settled(), ki);
+        // And one of its own categories is never noise: the line stops
+        // reading, the passes without it outnumber the passes with, and the
+        // game is still under "Any%".
+        for i in 4..12 {
+            assert_eq!(v.observe(Some("Kus Icarus"), None, 8, &cfg, i * MIN), ki);
+        }
+        // A line that is nobody's is noise as before, on under half.
+        let mut v = vote();
+        for i in 0..5 {
+            let s = (i == 0).then_some("ott");
+            v.observe(Some("Kus Icarus"), s, 8, &cfg, i * MIN);
+        }
+        assert_eq!(v.settled(), Some(("Kid Icarus".to_string(), None)));
+        // A game nobody lists is named as before, as the pane spells it.
+        let mut v = vote();
+        let t = Some("Bubble Bobble");
+        assert_eq!(v.observe(t, Some("Any%"), 8, &cfg, 0), None);
+        assert_eq!(v.observe(t, Some("Any%"), 8, &cfg, MIN), None);
+        assert_eq!(
+            v.observe(t, Some("Any%"), 8, &cfg, 2 * MIN),
+            named("Bubble Bobble", "Any%")
+        );
+    }
+
+    /// A reading two known games fit, one too weak for the dictionary, and
+    /// a category line read as the title are each the game the pane was
+    /// named as minutes ago — and nothing at all on a pane that was not.
+    /// The pane here was named by the rosters, as the gate does on a clean
+    /// read of a game an Arcathlon lists (`saw_roster`).
+    #[test]
+    fn the_panes_memory_places_what_the_dictionary_cannot() {
+        let cfg = cfg();
+        let roster = |t: &str| crate::roster::canonical_foreign(t).map(|(g, _)| g);
+        let fester = "Fester's Quest";
+        let fq = named(fester, "NTSC Glitchless");
+        let sub = Some("NTSC Glitchless");
+        let mut v = vote();
+        for i in 0..3 {
+            assert_eq!(roster(fester).as_deref(), Some(fester));
+            assert_eq!(v.observe(Some(fester), sub, 8, &cfg, i * MIN), None);
+            v.saw_roster(fester, None, sub, i * MIN);
+        }
+        for (i, t) in ["Quest", "Quast", "ers Quest", "Fastur 5s Quust"]
+            .iter()
+            .enumerate()
+        {
+            let at = (3 + i as i64) * MIN;
+            let got = v.observe(Some(t), sub, 8, &cfg, at);
+            if roster(t).is_some() {
+                // The matcher's: "Quest" (which it would call Fester's
+                // Quest on any pane) and "ers Quest". The memory agrees.
+                assert_eq!(roster(t).as_deref(), Some(fester), "{t:?}");
+                assert_eq!(got, None, "{t:?}");
+            } else {
+                assert_eq!(got, fq, "{t:?}");
+            }
+        }
+        assert_eq!(roster("Quast"), None);
+        assert_eq!(roster("Fastur 5s Quust"), None);
+        assert_eq!(v.remembered("Quest", 6 * MIN), Some((fester.into(), None)));
+        // The memory runs from the last reading the dictionary placed or
+        // all but placed ("Fastur 5s Quust", at six minutes); a fragment
+        // placed by the memory does not renew it, and sixteen minutes on
+        // "Quast" is a title nobody knows again.
+        assert_eq!(v.observe(Some("Quast"), sub, 8, &cfg, 14 * MIN), fq);
+        assert_eq!(v.observe(Some("Quast"), sub, 8, &cfg, 20 * MIN), fq);
+        assert_eq!(v.observe(Some("Quast"), sub, 8, &cfg, 22 * MIN), None);
+        assert_eq!(v.remembered("Quest", 22 * MIN), None);
+        // On a pane never named: a piece of two games is nobody's to the
+        // vote, however often it reads, and to the memory.
+        let mut v = vote();
+        for i in 0..6 {
+            assert_eq!(v.observe(Some("Quest"), sub, 8, &cfg, i * MIN), None);
+            assert_eq!(v.remembered("Quest", i * MIN), None);
+        }
+        // R.C. Pro-Am's category line, read as the title: the vote's by the
+        // dictionary, or the rosters' own memory of the line under their
+        // header (`continuity`), which speaks first.
+        let rc = "R.C. Pro-Am";
+        let line = Some("Any% One Loop (24 Tracks)");
+        let mut v = vote();
+        for i in 0..3 {
+            v.saw_roster(rc, None, line, i * MIN);
+        }
+        assert_eq!(v.line_of(rc, 3 * MIN), Some("Any% One Loop 24 Tracks"));
+        for t in [
+            "One 000 274 Tracks",
+            "Ary s Ore Loop 74 Tracks",
+            "(24 Tracks)",
+        ] {
+            assert_eq!(roster(t), None, "{t:?}");
+            let got = v
+                .observe(Some(t), None, 8, &cfg, 4 * MIN)
+                .or_else(|| v.continuity(t, 4 * MIN))
+                .map(|(g, _)| g);
+            assert_eq!(got.as_deref(), Some(rc), "{t:?}");
+        }
+        let mut v = vote();
+        for t in [
+            "One 000 274 Tracks",
+            "Ary s Ore Loop 74 Tracks",
+            "(24 Tracks)",
+        ] {
+            for i in 0..5 {
+                assert_eq!(v.observe(Some(t), None, 8, &cfg, i * MIN), None, "{t:?}");
+                assert_eq!(v.continuity(t, i * MIN), None, "{t:?}");
+            }
+        }
+    }
+
+    /// What the rosters remember of a pane is of the game they named: the
+    /// line under one game's header is no category of the next, a line
+    /// nobody has met does not displace the one the pane has been reading
+    /// on the pass it is read, and a piece of two games is the one of them
+    /// the pane was named, whichever the matcher reaches first.
+    #[test]
+    fn the_rosters_memory_of_a_pane_is_of_the_game_they_named() {
+        let mut v = vote();
+        v.saw_roster("Fester's Quest", None, Some("NTSC Giitchless is"), 0);
+        assert_eq!(v.roster_line(MIN), Some("NTSC Glitchless"));
+        assert_eq!(v.line_of("Fester's Quest", MIN), Some("NTSC Glitchless"));
+        assert_eq!(v.line_of("Kid Icarus", MIN), None);
+        v.saw_roster("Kid Icarus", None, None, MIN);
+        assert_eq!(v.roster_line(MIN), None);
+        assert_eq!(v.line_of("Kid Icarus", MIN), None);
+        // The first line read is all there is to go on.
+        v.saw_roster("Kid Icarus", None, Some("ott"), 2 * MIN);
+        assert_eq!(v.file_category("Kid Icarus", "ott", 2 * MIN), "ott");
+        v.saw_roster("Kid Icarus", None, Some("Any% c"), 3 * MIN);
+        assert_eq!(v.file_category("Kid Icarus", "Any% c", 3 * MIN), "Any%");
+        // Each on the pass a run happened to close on, the roster's header
+        // read clean above it.
+        for (i, line) in ["2h", "Ary", "Warpless", "Warpless"].iter().enumerate() {
+            let at = (4 + i as i64) * MIN;
+            v.saw_roster("Kid Icarus", None, Some(line), at);
+            assert_eq!(v.file_category("Kid Icarus", line, at), "Any%", "{line:?}");
+            assert_eq!(v.line_of("Kid Icarus", at), Some("Any%"), "{line:?}");
+        }
+        // A line that keeps reading is believed on its third pass, and
+        // remembered from then.
+        v.saw_roster("Kid Icarus", None, Some("Warpless"), 8 * MIN);
+        assert_eq!(
+            v.file_category("Kid Icarus", "Warpless", 8 * MIN),
+            "Warpless"
+        );
+        assert_eq!(v.line_of("Kid Icarus", 8 * MIN), Some("Warpless"));
+        // "Quest" on a pane named Gargoyle's Quest II is that game; the
+        // matcher alone says Fester's Quest, which has no numeral to lose.
+        let fester = Some(("Fester's Quest".to_string(), None));
+        assert_eq!(crate::roster::canonical_foreign("Quest"), fester);
+        let mut v = vote();
+        v.saw_roster("Gargoyle's Quest II", None, Some("Any%"), 0);
+        assert_eq!(
+            v.remembered("Quest", MIN),
+            Some(("Gargoyle's Quest II".to_string(), None))
+        );
+        // A reading one game fits is not the memory's to place.
+        assert_eq!(v.remembered("Quest II", MIN), None);
+        assert_eq!(v.remembered("Fester's Quest", MIN), None);
+    }
+
+    /// A switch to a game nobody lists that shares a word with the game
+    /// the pane was named minutes ago is not that game: "Dragon Power"
+    /// after Dragon Warrior II was filed as it on one read.
+    #[test]
+    fn a_game_sharing_a_word_with_the_last_one_is_not_it() {
+        let cfg = cfg();
+        let mut v = vote();
+        for i in 0..3 {
+            v.observe(Some("Dragon Warrior II"), Some("Any%"), 8, &cfg, i * MIN);
+        }
+        assert_eq!(
+            v.observe(Some("Dragon Power"), Some("Any%"), 8, &cfg, 4 * MIN),
+            None
+        );
+        assert_eq!(
+            v.observe(Some("Dragon Power"), Some("Any%"), 8, &cfg, 5 * MIN),
+            None
+        );
+        assert_eq!(
+            v.observe(Some("Dragon Power"), Some("Any%"), 8, &cfg, 6 * MIN),
+            named("Dragon Power", "Any%")
+        );
+    }
+
+    /// The rosters' own memory of the pane counts: Celeste Mario's Zap n
+    /// Dash read clean goes the roster road, and the readings between
+    /// ("te Mano s Za if Dashl", 24 rows of them filed as a game) are that
+    /// game, filed as the roster files it. Without it they are, as before,
+    /// a title nobody knows.
+    #[test]
+    fn a_roster_named_pane_keeps_its_name_through_heavier_damage() {
+        let cfg = cfg();
+        let celeste = "Celeste Mario's Zap n Dash";
+        let big = named(celeste, "Big 20 #23");
+        let sub = Some("Glitchless (Deluxe)");
+        let mut v = vote();
+        v.saw_roster(celeste, Some("Big 20 #23"), sub, 0);
+        for (i, t) in [
+            "te Mano s Za if Dashl",
+            "sto Maro s Za if",
+            "to Za fu Dashl",
+            "le Mano s Za Washi",
+            "Za Dashl",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let at = (1 + i as i64) * MIN;
+            assert_eq!(v.observe(Some(t), sub, 3, &cfg, at), big, "{t:?}");
+        }
+        let mut cold = vote();
+        assert_eq!(
+            cold.observe(Some("te Mano s Za if Dashl"), sub, 3, &cfg, 0),
+            None
+        );
+        assert_eq!(cold.settled(), None);
+    }
+
+    /// A damaged name the database holds with a finish over two broadcasts
+    /// does not become a name of its own: on a pane the rosters named
+    /// Celeste Mario's Zap n Dash it is still that game, at once.
+    #[test]
+    fn an_evidenced_misread_does_not_outrank_the_panes_memory() {
+        let cfg = cfg();
+        let celeste = "Celeste Mario's Zap n Dash";
+        let sub = Some("Glitchless (Deluxe)");
+        let mut k = Known::shipped();
+        let n = k.admit(vec![crate::known::Evidence {
+            name: "te Mano s Za if Dashl".into(),
+            runs: 24,
+            sessions: 2,
+            finished: 1,
+        }]);
+        assert_eq!(n, 0);
+        let mut v = TitleVote::default();
+        v.know_games(k);
+        v.know_categories(vec![("Any%".into(), 3000)]);
+        v.saw_roster(celeste, Some("Big 20 #23"), sub, 0);
+        assert_eq!(
+            v.observe(Some("te Mano s Za if Dashl"), sub, 3, &cfg, MIN),
+            named(celeste, "Big 20 #23")
+        );
+    }
+
+    /// A game nobody lists, played one evening and finished, keeps its
+    /// spelling the next day: "Bubble Bobbie" is not a second game. Its
+    /// whole only — a clipped piece of it is a title nobody knows.
+    #[test]
+    fn a_game_finished_once_keeps_its_spelling_the_next_day() {
+        let cfg = cfg();
+        let mut k = Known::shipped();
+        let n = k.admit(vec![crate::known::Evidence {
+            name: "Bubble Bobble".into(),
+            runs: 5,
+            sessions: 1,
+            finished: 1,
+        }]);
+        assert_eq!(n, 1);
+        let mut v = TitleVote::default();
+        v.know_games(k.clone());
+        v.know_categories(vec![("Any%".into(), 3000)]);
+        let mut got = None;
+        for i in 0..3 {
+            got = v.observe(Some("Bubble Bobbie"), Some("Any%"), 8, &cfg, i * MIN);
+        }
+        assert_eq!(got, named("Bubble Bobble", "Any%"));
+        let mut v = TitleVote::default();
+        v.know_games(k);
+        v.know_categories(vec![("Any%".into(), 3000)]);
+        for i in 0..3 {
+            got = v.observe(Some("ubble Bob"), Some("Any%"), 8, &cfg, i * MIN);
+        }
+        assert_eq!(got, named("ubble Bob", "Any%"));
+    }
+
+    /// A database name never outranks what the pane was named minutes ago.
+    /// "Mano s 7a ashi" is past what the memory places on Celeste Mario's
+    /// Zap n Dash, so with three runs and a finish it would be a name; a
+    /// reading two edits from it that the memory does place is Celeste on
+    /// a pane named Celeste, and the misread only on a pane named nothing.
+    #[test]
+    fn a_database_name_does_not_outrank_the_panes_memory() {
+        let cfg = cfg();
+        let celeste = "Celeste Mario's Zap n Dash";
+        let sub = Some("Glitchless (Deluxe)");
+        let mut k = Known::shipped();
+        let n = k.admit(vec![crate::known::Evidence {
+            name: "Mano s 7a ashi".into(),
+            runs: 3,
+            sessions: 1,
+            finished: 1,
+        }]);
+        assert_eq!(n, 1);
+        let read = "Mano s Za Dashi";
+        assert!(matches!(k.snap(read), crate::known::Snap::Whole(_)));
+        assert!(k.still(read, k.named(celeste).unwrap()));
+        let mut v = TitleVote::default();
+        v.know_games(k.clone());
+        v.know_categories(vec![("Any%".into(), 3000)]);
+        v.saw_roster(celeste, Some("Big 20 #23"), sub, 0);
+        assert_eq!(
+            v.observe(Some(read), sub, 3, &cfg, MIN),
+            named(celeste, "Big 20 #23")
+        );
+        let mut v = TitleVote::default();
+        v.know_games(k);
+        v.know_categories(vec![("Any%".into(), 3000)]);
+        let mut got = None;
+        for i in 0..3 {
+            got = v.observe(Some(read), None, 3, &cfg, i * MIN);
+        }
+        assert_eq!(got.map(|g| g.0).as_deref(), Some("Mano s 7a ashi"));
+    }
+
+    /// A `[[games]]` board's name, clipped, is the board: "thion 2" and
+    /// "athion" were 34 rows of games.
+    #[test]
+    fn a_clipped_board_name_is_not_a_game() {
+        let cfg = cfg();
+        for t in ["thion 2", "thion #7", "athion", "‘athion", "athlon"] {
+            let mut v = vote();
+            for i in 0..5 {
+                assert_eq!(v.observe(Some(t), None, 10, &cfg, i * MIN), None, "{t:?}");
+            }
+        }
+    }
+
+    /// The percent sign is what OCR damages, and a scrap after a category
+    /// is not part of it.
+    #[test]
+    fn a_damaged_percent_sign_and_a_trailing_scrap_do_not_make_a_category() {
+        for (read, want) in [
+            ("Any", "Any%"),
+            ("Anys", "Any%"),
+            ("Anye", "Any%"),
+            ("Any%o", "Any%"),
+            ("Any %", "Any%"),
+            ("Any %o", "Any%"),
+            ("aAny", "aAny"),
+            ("JP Any%e", "JP Any%"),
+            ("Any% No Wild Warp", "Any% No Wild Warp"),
+            ("Any% 23", "Any% 23"),
+            ("Anyone", "Anyone"),
+            ("Traditional", "Traditional"),
+        ] {
+            assert_eq!(repair_percent(read), want, "{read:?}");
+        }
+        let v = vote();
+        for (read, want) in [
+            ("Any% c", "Any%"),
+            ("Any% we", "Any%"),
+            ("Anys 21", "Any%"),
+            ("Any% 23", "Any%"),
+            ("Any eri", "Any%"),
+            ("Any% G7", "Any%"),
+            ("Any% 2u3", "Any%"),
+            ("Traditonal", "Traditional"),
+            // More said is another category.
+            ("Any% Warpless", "Any% Warpless"),
+            ("Any% No Wild Warp", "Any% No Wild Warp"),
+            // And so is a short word in capitals, or a player count.
+            ("Any% NMG", "Any% NMG"),
+            ("Any% 2P", "Any% 2P"),
+            ("Any% NG", "Any% NG"),
+            ("Any% JP", "Any% JP"),
+            ("100% NMG", "100% NMG"),
+        ] {
+            assert_eq!(v.settle_line(None, read, false), want, "{read:?}");
+        }
+        for read in ["Any% NMG", "Any% 2P"] {
+            assert_eq!(v.settle_category(read), read);
+        }
+        // Through the vote: a game nobody lists keeps its category as read.
+        let cfg = cfg();
+        let mut v = vote();
+        let mut got = None;
+        for i in 0..3 {
+            got = v.observe(Some("Bubble Bobble"), Some("Any% 2P"), 8, &cfg, i * MIN);
+        }
+        assert_eq!(got, named("Bubble Bobble", "Any% 2P"));
+        // A listed game's too: Kid Icarus is listed with "Any%".
+        let v = vote();
+        assert_eq!(v.settle_line(Some("Kid Icarus"), "Any% c", false), "Any%");
+        assert_eq!(
+            v.settle_line(Some("Kid Icarus"), "Any% NMG", false),
+            "Any% NMG"
+        );
+    }
+
+    /// After the race a run of one of its games is filed under the line the
+    /// pane prints, and a line read once that nobody has met does not
+    /// displace the one the pane has been reading.
+    #[test]
+    fn a_line_nobody_has_met_does_not_displace_the_panes() {
+        let mut v = vote();
+        v.saw_roster("Moon Crystal", Some("Big 20 #23"), Some("Any%"), 0);
+        for line in [
+            "Any", "Anys", "Anye", "Anys 21", "Any 2u3", "Any% 23", "Ary", "ott", "An 17", "aAny",
+        ] {
+            assert_eq!(
+                v.file_category("Moon Crystal", line, MIN),
+                "Any%",
+                "{line:?}"
+            );
+        }
+        // A line that keeps reading is believed on its third pass.
+        assert_eq!(v.file_category("Moon Crystal", "Warpless", 2 * MIN), "Any%");
+        assert_eq!(v.file_category("Moon Crystal", "Warpless", 3 * MIN), "Any%");
+        assert_eq!(
+            v.file_category("Moon Crystal", "Warpless", 4 * MIN),
+            "Warpless"
+        );
+        let mut v = vote();
+        let celeste = "Celeste Mario's Zap n Dash";
+        v.saw_roster(celeste, Some("Big 20 #23"), Some("Glitchless (Deluxe)"), 0);
+        assert_eq!(v.roster_line(0), Some("Glitchless Deluxe"));
+        for line in [
+            "Celuxe",
+            "Oeluxe",
+            "Deluxe",
+            "slitchless Deluxe",
+            "Giitchless Oeluxe",
+            "Glitcntess De xe",
+            "slitchless Ce xa",
+            "tchless De xa",
+            "Oguxe",
+        ] {
+            assert_eq!(
+                v.file_category(celeste, line, MIN),
+                "Glitchless Deluxe",
+                "{line:?}"
+            );
+        }
+        // A game with no curated category is filed as before.
+        let mut v = vote();
+        v.saw_roster("Jaws", Some("Big 20 #23"), Some("Any%"), 0);
+        assert_eq!(v.file_category("Jaws", "Lowest", MIN), "Lowest");
+    }
+
+    /// Scratch for a change to the vote or the dictionary: replay the
+    /// title vote over a board log (`[debug] board_log`, the self-audit's
+    /// `boards-<vod>.jsonl`) and print what each pass was named, the roster
+    /// road included (with the category the gate would file a game under
+    /// whose roster gives none; a race game's is the race's here, whatever
+    /// the date), with and without the dictionary.
+    ///
+    ///   NG_BOARDS=self-audit/boards-2912288246.jsonl cargo test --release \
+    ///     replays_the_title_vote -- --ignored --nocapture
+    ///
+    /// With NG_BOARDS_READS set it also lists every header the vote named
+    /// and as what ("Kid Icarus <- Kod boarus").
+    #[test]
+    #[ignore]
+    fn replays_the_title_vote_over_a_board_log() {
+        let Ok(path) = std::env::var("NG_BOARDS") else {
+            return;
+        };
+        let cfg = Config::load(std::path::Path::new("live.toml")).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        for with in [false, true] {
+            let mut v = TitleVote::default();
+            if with {
+                v.know_games(
+                    Known::shipped().with_aliases(cfg.games.iter().map(|a| a.name.as_str())),
+                );
+            }
+            v.know_categories(Vec::new());
+            let mut tally: std::collections::BTreeMap<String, u32> = Default::default();
+            let mut reads: std::collections::BTreeMap<String, u32> = Default::default();
+            let mut last = i64::MIN;
+            for line in text.lines() {
+                let Ok(b) = serde_json::from_str::<serde_json::Value>(line) else {
+                    continue;
+                };
+                let at = b["at_ms"].as_i64().unwrap_or(0);
+                if at == last {
+                    continue;
+                }
+                last = at;
+                let (Some(title), sub) = (b["title"].as_str(), b["subtitle"].as_str()) else {
+                    continue;
+                };
+                let rows = b["rows"].as_array().map_or(0, Vec::len);
+                let voted = v.observe(Some(title), sub, rows, &cfg, at);
+                let roster = crate::roster::canonical_foreign(title);
+                let name = if board::game_matches(title, &cfg.game.name) {
+                    "(tracked)".to_string()
+                } else if board::names_an_alias(title, &cfg) {
+                    "(board)".to_string()
+                } else if let Some((g, c)) = roster {
+                    // As the gate does: the pane's memory against the
+                    // matcher's answer for a piece of several games, and a
+                    // game its roster gives no category under the line.
+                    let (g, c, road) = match v.remembered(title, at) {
+                        Some((m, mc)) if m != g => (m, mc, "memory"),
+                        _ => {
+                            v.saw_roster(&g, c.as_deref(), sub, at);
+                            (g, c, "roster")
+                        }
+                    };
+                    let c = c.or_else(|| {
+                        let read = sub
+                            .map(display_category)
+                            .filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 3)
+                            .map(|l| v.file_category(&g, &l, at))
+                            .or_else(|| v.line_of(&g, at).map(str::to_string));
+                        v.tallied_category(&g).or(read)
+                    });
+                    format!("{g} | {} [{road}]", c.unwrap_or_default())
+                } else if let Some((g, c)) = voted {
+                    *reads.entry(format!("{g} <- {title}")).or_insert(0) += 1;
+                    format!("{g} | {}", c.unwrap_or_default())
+                } else if let Some((g, _)) = v.continuity(title, at) {
+                    v.refresh_roster(at);
+                    format!("{g} [continuity]")
+                } else {
+                    "(nothing)".to_string()
+                };
+                *tally.entry(name).or_insert(0) += 1;
+            }
+            println!(
+                "--- {} the dictionary",
+                if with { "with" } else { "without" }
+            );
+            for (name, n) in &tally {
+                println!("{n:6}  {name}");
+            }
+            if std::env::var("NG_BOARDS_READS").is_ok() {
+                for (read, n) in &reads {
+                    println!("{n:6}  {read}");
+                }
+            }
+        }
     }
 }

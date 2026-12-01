@@ -1,0 +1,92 @@
+# Games he plays that no roster lists, and the categories he runs.
+#
+# Under `follow_title = "any"` a pane header no roster can place names its
+# game once it has read the same way three times. The pane clips a header at
+# the left and confuses its letters, and for six weeks each damaged reading
+# was filed as a game of its own: "Foster s Quast", "Kus Icarus", "Quest II",
+# "RC ProAn". A reading is now matched against the names the build knows —
+# the rosters' (assets/big20-roster.toml, assets/arcathlon-rosters.toml),
+# these, and names the database holds on good evidence — and filed under the
+# spelling written here, apostrophes and all. See src/known.rs.
+#
+# One `[[game]]` per title:
+#
+#   name        the spelling a run is filed under. Spell it as the pane
+#               prints it, less any platform in brackets.
+#   categories  what he runs of it, as a category is filed: letters, digits,
+#               spaces and the percent sign ("Any% One Loop 24 Tracks" for
+#               the pane's "Any% One Loop (24 Tracks)"). Optional. A line
+#               read under the header that is a clipped or damaged read of
+#               one of these is filed as it; a header that reads as one of
+#               them is the category line and not a game.
+#
+# A block may name a game a roster lists, to give it categories: after the
+# race, a run of one of its games is filed under the line the pane prints.
+#
+# WHEN TO ADD ONE. A game he starts playing whose name is short-worded
+# ("R.C. Pro-Am" has no word of four letters, which a title nobody knows
+# needs), whose name is the tail of a known one ("Mario Bros." would read as
+# a clipped Super Mario Bros), or which gained a sibling: "Gargoyle's Quest"
+# without its numeral is read as Gargoyle's Quest II until a block says the
+# first game is one he plays too. A new title is otherwise spelled as the
+# pane reads it most and becomes known by itself after a finished run and a
+# second broadcast.
+#
+# The file is compiled into the binary: a change here needs a rollout.
+
+# Arcathlon #10's games that no earlier roster had (the board of 2026-11-24),
+# all of them practised on their own panes since 2026-11-02.
+[[game]]
+name = "Fester's Quest"
+categories = ["NTSC Glitchless"]
+
+[[game]]
+name = "Kid Icarus"
+categories = ["Any%"]
+
+[[game]]
+name = "Gargoyle's Quest II"
+categories = ["Any%"]
+
+[[game]]
+name = "R.C. Pro-Am"
+categories = ["Any% One Loop 24 Tracks"]
+
+[[game]]
+name = "California Raisins"
+
+[[game]]
+name = "Tetris"
+
+# Played on their own in October.
+[[game]]
+name = "Crystalis"
+categories = ["Any% No Wild Warp"]
+
+[[game]]
+name = "Dragon Warrior II"
+
+# The race's games, for the categories he runs of them now it is over.
+[[game]]
+name = "Celeste Mario's Zap n Dash"
+categories = ["Glitchless Deluxe"]
+
+[[game]]
+name = "Mini Putt"
+categories = ["Traditional"]
+
+[[game]]
+name = "Moon Crystal"
+categories = ["Any%"]
+
+[[game]]
+name = "Uninvited"
+categories = ["Any%"]
+
+[[game]]
+name = "Monster Party"
+categories = ["Any%"]
+
+[[game]]
+name = "New Ghostbusters II"
+categories = ["JP Any%"]

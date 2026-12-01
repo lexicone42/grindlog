@@ -362,9 +362,10 @@ It is spelled as the longest reading read often enough (a third of the
 most-read one), because the pane's damage to a header is to clip it:
 at 480p "Crystalis" read "rystalis" on most passes. A reading joins a
 cluster when it is within a fifth of its length of any spelling the cluster
-has seen, since the clipped readings drift from the first. A name the
-database already holds within that distance is used as the database has
-it, so one game keeps one history across days. An open run follows the
+has seen, since the clipped readings drift from the first. A reading the
+dictionary of known games can place is a vote for that game under the
+dictionary's spelling instead (next paragraph), so one game keeps one
+history across days. An open run follows the
 vote while it improves, as long as the better spelling is the same game by
 the roster's fold. A voted name
 counts as "names another game" at the gate, so the header convicts with it
@@ -386,6 +387,155 @@ a percent sign); and any header over fewer than two split rows. Clusters not see
 minutes are forgotten, so an earlier game's name cannot be revived by a
 stray misread of a later one, and the vote is cleared when the tracked
 game returns.
+
+**The dictionary of known games (`src/known.rs`).** From 2026-10-19 to
+2026-11-25 the vote filed a dozen games under 88 names: "te Mano s Za if
+Dashl" for Celeste Mario's Zap n Dash, "Foster s Quast", "Kus Icarus",
+"Quest II", "RC ProAn". The snap it had compared a settled spelling with
+every distinct name in the database within a fifth of its length — too
+tight for a header that lost six letters, and fed by its own mistakes,
+since a damaged name once stored was a known one. What is known now is
+three lists, none of which damage can add to: the games of the shipped
+rosters; the curated titles of `assets/games.toml` (games he plays that no
+roster lists, each with the categories he runs — compiled in, so a new line
+needs a rollout); and the database's names on evidence, three runs over
+two broadcasts with one finished, and only when the name does not itself
+read as something already known ("Quest II" had three finished runs over
+two broadcasts) — asked nearly as loosely as the pane's memory below asks
+(its distances; every long word an edit from one of the name's, where the
+memory takes one), and of every name, since the damage the dictionary
+cannot place is the damage
+that would otherwise get in and then be read *whole* ("te Mano s Za if
+Dashl" had 24 runs). That refuses nearly four new games in ten for
+resembling a name they are not; a test pins the count
+(`a_new_game_is_refused_when_it_resembles_a_known_one`). Those stay
+unknown, spelled as read, and want a line in `games.toml`. A name with
+the three runs and the finish but only one broadcast (a game he played
+one evening) is admitted for its *whole* only, so the next day's "Bubble
+Bobbie" is not a second game; nothing clipped or remembered is placed on
+it. And no database name outranks what the rosters or the dictionary
+named the pane minutes ago: a reading that fits both is the pane's game.
+`NG_EVIDENCE=<tsv> cargo test --release lists_what_a_database_would_admit
+-- --ignored --nocapture` says what a database's names come to and why.
+The dictionary is rebuilt when a broadcast's session opens, and the log
+says how many names it holds (`known games: N shipped, M more from the
+database`).
+
+A header is matched on its folded stem as a *piece* of a name — the pane
+clips a header, mostly at the left — with a few edits:
+
+- **Whole**: within a fifth of the longer in edits. The name with the
+  reading's own sequel number first; a reading that lost its numeral fits
+  the name that has one ("Gargoyle's Quest" is Gargoyle's Quest II until
+  `games.toml` says he plays the first game too); it never gains one.
+- **A piece**: five letters or more, within a quarter of its length of a
+  run of the name's letters, and exact under eight letters ("Icarus",
+  "Quest II", "Pro-Am"; one edit in five letters is the difference between
+  "oa Kid" and Cowboy Kid). It must be the only name that near: with a
+  second one within an edit of it ("Quest" ends Fester's Quest and
+  Gargoyle's Quest II alike) the reading is nobody's by the dictionary.
+- **By the pane's memory**: a reading two names fit, or one too damaged
+  for the above, is the known game this pane was last named as — by the
+  dictionary or by the rosters, within the vote's fifteen minutes — when
+  it fits *that* game: one of the two, or ten letters within half their
+  number of a piece of it, seven within two fifths, or a word of four
+  letters or more one edit from one of its words ("to Za fu Dashl":
+  "Dashl"). Unless the reading is legible and says something else: a word
+  of five letters or more of the name read exactly, beside a word of four
+  or more that is foreign to it (over half its letters from any run of
+  the name's). "Dragon Power" is three edits in eleven from a piece of
+  Dragon Warrior II, and "Power" is none of it. Without the exact word
+  the reading is damage and a foreign word proves nothing ("to Mano's Za
+  Onshl"); and a reading whose only long word is the name's ("Quest of
+  Ki" after Fester's Quest) still passes. It
+  counts at once, without three passes. Only a reading the dictionary
+  placed, or all but placed (nine letters within a third), renews the
+  memory, so a pane that moved on to a game nobody lists is not held by
+  readings that merely resemble the old one. On a pane with no such
+  memory a reading two names fit names nothing, however often it reads.
+
+The thresholds were set against the names themselves: of the 116 shipped,
+each taken out of the dictionary and read clean against the rest, one
+(Batman, against Batman: ROTJ) is placed on another by the quarter rule;
+11% are within a third of a piece of another name and 42% within a half,
+which is why those distances are only ever asked of the one game the pane
+was just named as. A test pins that list
+(`a_name_taken_out_of_the_dictionary_is_seldom_placed_on_another`).
+
+A known game needs none of the shape a title nobody knows must have:
+"R.C. Pro-Am" has no word of four letters and was refused on hundreds of
+clean passes while "RC ProAn" got through. A `[[games]]` board's name is
+in the dictionary as something a reading is *refused* as: "thion 2" and
+"athion" (Arcathlon #2, clipped) were 34 rows of games. And a header that
+reads as a category of a known game ("One 000 274 Tracks" over R.C.
+Pro-Am's "Any% One Loop (24 Tracks)") is that game on a pane named as it,
+and no game anywhere else.
+
+Categories go the same way. The line under a voted header is repaired
+(`repair_percent`: "Any", "Anys", "Anye", "Any%o", "Any %" are "Any%" —
+120 rows of those), snapped to the game's own category when
+`games.toml` lists one it is a clipped or damaged read of ("Celuxe" for
+"Glitchless Deluxe", "ny% One Loop 24 Tracks"), else to a spelling in use
+that it is the whole of, a trailing scrap of three characters or fewer
+dropped ("NTSC Giitchless is", "Any% c", "Any% 23" — the attempt counter
+beside it, "Any% G7"; never a short word in capitals or a player count,
+which is a qualifier: "Any% NMG", "Any% 2P"). After the race, a run of one of its games is filed the same
+way (`TitleVote::file_category`), and a line nobody has met, read on fewer
+than three passes, does not displace the line the pane has been reading:
+Moon Crystal's "Any%" came back "Ary", "ott" and "2h" once each on the
+pass a run closed on.
+
+A game an Arcathlon lists goes both roads. The event gives its games no
+category, so the roster matcher names Kid Icarus, Fester's Quest,
+Gargoyle's Quest II and R.C. Pro-Am (Arcathlon #10) on any header it can
+place — clean, clipped, most letter damage — and the vote stands aside for
+those passes and names only what the matcher cannot ("Kus Icarus",
+"Gargoyle s Quest"). Both file the game under the line his pane prints,
+and so that the two are one answer:
+
+- a pass the rosters name such a game on is counted into the vote's tally
+  for that game, line and all (`TitleVote::saw_roster`), and the gate files
+  the game under what the tally says the line is once it holds three passes
+  (`tallied_category`), whichever road named it this pass. On 2026-11-05 a
+  Gargoyle's Quest II header the matcher read clean stood over "Ary", "Ary
+  is" and "Ary%" on two dozen passes; under a damaged header the same line
+  was outvoted to "Any%", and under the clean one each was a category.
+  Before the tally holds three passes it is the line as this pass read it,
+  snapped as above;
+- one of the game's own categories is never noise, on however few passes
+  it read: a category read on under half a cluster's passes is otherwise
+  dropped, and a damaged header whose "Any%" stopped reading went to
+  `other_category`;
+- what the rosters remember of a pane is of the game they named: the line
+  under Fester's Quest's header is not Kid Icarus's when that header comes
+  up with its own line unread (`line_of`), and a line nobody has met does
+  not displace the remembered one on the pass it is read, clean header or
+  not;
+- a reading that is a piece of several known games is the one of them the
+  pane was named minutes ago, before the matcher's answer: "Quest" is
+  Fester's Quest to the matcher (the name with no numeral to lose) and was
+  that on a pane named Gargoyle's Quest II (`TitleVote::remembered`). On a
+  pane with no memory the matcher's answer stands.
+
+Four of #10's ten are the race's too (Mini Putt, Monster Party, Moon
+Crystal, Uninvited) and keep the race's rules. The gate-level tests are
+`app::known_games_tests`.
+
+What it does not do: a session that never reads a known game's header
+well enough for the dictionary or the rosters has no memory to place the
+heavy damage against, and those readings are still voted as titles nobody
+knows. Replayed over the board log of 2026-10-27 (five hours of Celeste
+Mario's Zap n Dash at 480p, four clean reads of its header), the vote
+names a game on 829 passes: 785 are Celeste Mario's Zap n Dash and 44 are
+still one of 14 misread names, where without the dictionary its 752 passes
+were 37 names under 71 name-and-category pairs. Over all 39 board logs of
+2026-10-12 to 2026-11-30 it is 59 names where there were 242, on 9168
+passes where there were 6089 (R.C. Pro-Am alone is 2564 that named
+nothing). To see what a change does, replay the vote over a board log,
+which takes a second and needs no video:
+
+    NG_BOARDS=self-audit/boards-2912288246.jsonl NG_BOARDS_READS=1 \
+      cargo test --release replays_the_title_vote -- --ignored --nocapture
 
 Continuity with the rosters: a pane the rosters named within the vote's
 memory and now read as a damaged form of that name — a word of five letters
@@ -425,7 +575,11 @@ vote-named game over a roster-named one when the two share a word of four
 letters and their numerals agree. The whole Dragon Warrior II day once
 replayed as one 7:29:56 run of Double Dragon II: the pane's split rows
 did not read for the first half hour, the vote could not settle, and the
-roster's reading of "Dragon Il" at the start of the run stood.
+roster's reading of "Dragon Il" at the start of the run stood. A run
+named for a spelling nobody knows likewise takes a known game named later
+when the spelling is a damaged read of it by the terms the pane's memory
+uses: a pane first read at its worst has had a name minted for it before
+the dictionary has seen the header well three times.
 
 Three details it must get right, each of which was a bug first:
 

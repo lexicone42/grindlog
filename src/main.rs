@@ -20,6 +20,7 @@ mod db;
 mod glyph;
 mod gread;
 mod identity;
+mod known;
 mod locate;
 mod lock;
 mod marathon;

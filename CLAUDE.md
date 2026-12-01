@@ -49,6 +49,9 @@ Layout of `src/`:
 - `identity.rs` — the gate that decides whether the pane is timing the
   tracked game or another (header, category, counter, rows), which is what
   files a foreign run under its own game or drops one nothing names;
+  `known.rs` — the games a damaged header may be read as under
+  `follow_title = "any"` (the rosters, `assets/games.toml`, the database's
+  well-evidenced names) and the matching that places a clipped reading;
   `locate.rs` — finding the pane in a frame (`locate`); `pane.rs` — what a
   pane pass reads, per layout and threshold (`pane`, `--dump-fixture`).
 - `capture.rs` / `twitch_hls.rs` — stream and VOD decoding via ffmpeg;
@@ -255,6 +258,30 @@ client (aws-lc, through rustls) compiles from source once per target dir.
   NUL bytes in it, and GNU grep (the one cron finds) then calls the file
   binary and silently drops every line after them; `-c` and `-q` still
   answer, which hides it.
+
+## Game names
+
+Under `follow_title = "any"` a header is filed under a name from a
+dictionary damage cannot add to (`src/known.rs`; docs/detection.md, *The
+dictionary of known games*). Three rules:
+
+- A game he starts playing that the pane reads badly, whose name has no
+  word of four letters, or whose name is the tail of a known one, gets a
+  `[[game]]` block in `assets/games.toml` with its categories. The file is
+  compiled in: it ships with a rollout, and needs no `live.toml` change.
+- A change to `known.rs` or to the vote in `identity.rs` is replayed over
+  board logs before it is believed: `NG_BOARDS=<boards-*.jsonl>
+  NG_BOARDS_READS=1 cargo test --release replays_the_title_vote --
+  --ignored --nocapture` prints what every header was named, with and
+  without the dictionary, in a second. Read the list for a header placed
+  on the wrong game. How often a game nobody listed would be is pinned by
+  `a_name_taken_out_of_the_dictionary_is_seldom_placed_on_another`.
+- Never widen the snap to "every name the database holds": that is what
+  it was, and a damaged name filed once became a spelling every later
+  header was measured against. A database name gets in on evidence and
+  only when no known name could be what it is a damaged reading of
+  (`Known::admit`, `Known::resembles`); loosen that and a misread with
+  one finish is a name read whole ever after.
 
 ## The glyph reader
 
