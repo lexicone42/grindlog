@@ -17,6 +17,11 @@
 # filled by hand until now, and appends `<date> <id> <size> <title>` to
 # vods/archive/index.tsv. It skips:
 #   - a VOD already archived (any vods/archive/*-<id>.mp4),
+#   - a VOD the index lists whose file is no longer here: it was archived
+#     and then moved off the box (the archive went to the NAS on 2026-12-01
+#     and the local copies were deleted), and fetching it again would undo
+#     the move. To fetch one again on purpose, delete its line from
+#     index.tsv,
 #   - a 0.0 h listing (an empty stub),
 #   - the broadcast still on air (list-vods.sh --live): its VOD is still
 #     growing, and the copy would end where the broadcast was when it ran,
@@ -89,6 +94,9 @@ while read -r id date hours title; do
   fi
   have=$(compgen -G "$dir/*-$id.mp4" | head -1 || true)
   if [ -n "$have" ]; then $dry && echo "have   $date $id ($have)"; continue; fi
+  if [ -f "$dir/index.tsv" ] && awk -F'\t' -v id="$id" '$2 == id { f = 1 } END { exit !f }' "$dir/index.tsv"; then
+    $dry && echo "moved  $date $id (in index.tsv, file kept elsewhere)"; continue
+  fi
   if [ "$hours" = "0.0" ]; then echo "skip   $date $id: 0.0 h, an empty listing"; continue; fi
   if [ "$id" = "$on_air" ]; then echo "skip   $date $id: still on air"; continue; fi
   if [ "$date" = "?" ]; then echo "skip   $id: no date in the listing (list-vods fell back to yt-dlp)"; continue; fi

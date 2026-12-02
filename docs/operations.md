@@ -236,9 +236,19 @@ the copy that stays: `<date>-<id>.mp4` in the rendition the bot streams
 broadcast day), with one line per file in `vods/archive/index.tsv` (`date
 id size title`). Pinned replay windows under `vods/windows/` link into it.
 
+On 2026-12-01 the archive (92 files, 391 GiB) was copied to the NAS,
+`bryan@192.168.1.220:/volume1/NetBackup/grindlog-vods/`, verified by
+checksum, and the local copies deleted except the ten files a pinned window
+links to. `index.tsv` stays here and still lists every file, and
+`vods/archive/MOVED-TO-NAS.txt` carries the `rsync` line that fetches one
+back. A script handed `vods/archive/<date>-<id>.mp4` (`reanalyse-archive.sh`,
+a file replay) needs the file fetched back first.
+
 `scripts/archive-vods.sh` fills it: every VOD the channel lists that is not
 archived yet, oldest first since those expire first, with `yt-dlp -f 480p`
-at nice 10. It skips what is already there, 0.0 h listings, the broadcast
+at nice 10. It skips what is already there, a VOD `index.tsv` lists whose
+file has been moved off the box (delete its line to fetch it again), 0.0 h
+listings, the broadcast
 still on air (`list-vods.sh --live`) and a VOD another process is
 downloading (a fresh `.part` file); it stops before a download would leave
 less than `ARCHIVE_FLOOR_GB` (default 100) free; `flock` keeps two runs from
