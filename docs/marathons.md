@@ -134,6 +134,33 @@ read 34 times of 250, 2838900611 Castlevania II, 2930665710 Jurassic Park),
 and one "played, not recorded" that was a comparison (2827131990); no `REC`
 line moved, since the tracker is not what changed.
 
+And two it learned from Arcathlon #2 on 2026-12-01 (2946322488), whose
+pass the nightly import refused with `extra=2` over two rows recorded right.
+*The splits reset at the end.* When the run is over he resets LiveSplit and
+every row shows its comparison again. "A row that goes back to a value it
+showed before was misread" is true of a finished row and false of that
+moment: the reset board was read on one pass, Robowarrior had read its
+comparison on 247 passes and its result on 59, Rygar 286 and 27, and both
+were "not played" (the rows finished earlier outvoted the
+comparison and showed nothing, which is why this hid). So the key stops
+reading at the reset: the first pass on which two rows or more that had
+left their first value read exactly it again, with not one such row still
+at what it had come to, and after which no row settles on a value it had
+not shown before (a second run of the event would, and that broadcast is
+read as it always was). One row doing it is a digit slipped. *A finish on
+the board's last pass.* A value counts once two passes a good minute apart
+agree on it, and a game finished within the minute of the board's going has
+one. It is that row's last word where its segment cell on that pass is its
+cumulative less what the row above came to rest on, to the second: both
+columns would have to be damaged so as to cancel. The same day's TMNT
+(22:48 / 4:30:42 under Rygar's 4:07:54) is one; 2925072423's TMNT is
+another, and so was 2827951577's Vice: Project Doom, a `BAD` line that had
+stood since that capture over a row recorded right (one of its two passes
+came back a row short, and a short pass is not read). With both, the earlier
+running of #2 (2925072423) lost its two `BAD` lines as well: its
+Robowarrior and Rygar were "comparisons" only because the later day's rows
+had been read as never changing.
+
 Two honest limits. Its key is OCR like everything it checks, and it
 disagrees with the keys read off the video by hand in one known place
 (2827296024's Astyanax, where the hand-read key is right) — so read the row
@@ -144,6 +171,59 @@ What it scores is the plumbing — which rows were played, which were
 recorded, at what time, under which of the event's games — and `roster.rs`'s
 own tests hold the other end.
 
+
+## The last game, read once
+
+Every completion is held to two passes a good minute apart, and the
+event's last game cannot always meet that: he finishes, and within the
+minute the splits are reset or the scene changes. Arcathlon #2 twice:
+on 2946322488 TMNT read 22:48 / 4:30:42 on one pass (the pass before,
+`+5.0 / 24:45 / 4:30:23`, still running) and the next showed the
+comparisons again; on 2925072423 it read 24:45 / 4:30:23 on one pass and
+the next was another game's pane. And on 2819119565 the board log ends on
+the pass that first read Wacky Races' 25:16 / 3:47:56. Nine rows recorded
+of ten on all three, with the tenth on the board.
+
+So a row not yet filed is filed from its last reading alone
+(`Marathon::last_pass_finish`) once the board is gone, which is one of
+three things: **the board resets** (`Marathon::board_reset`: two rows or
+more this tracker filed read exactly their comparisons on one pass, and
+not one still reads what it was filed at), **the board is let go** for
+another (three passes of somebody else's board), or **the broadcast or the
+recording ends** (`Marathon::close`, which until this did nothing for an
+Arcathlon). And only where three readings that have nothing to do with
+each other agree:
+
+- the reading is the last the row's cumulative column gave, and the row
+  above has not been read since either — the board's last pass, not a
+  reading it later took back (a row that goes back to its comparison
+  clears its votes, as it always did);
+- the row above is filed, and the row's segment cell on that pass is its
+  cumulative less the row above's, to the second (16242 less 14874 is
+  1368 s, 22:48). A digit slipped in either column breaks that, and a row
+  still being run does not satisfy it: it shows its comparison, which is
+  no candidate at all, or nothing;
+- the marathon total *as read on that pass* stands at the cumulative, not
+  more than ten seconds short of it and not three minutes past it. The
+  total at the close will not do: by then the timer may be another
+  game's.
+
+One misread pass cannot mint a row this way: two columns would have to be
+misread so that they cancel, on the pass the timer says a game ended. The
+first row has no row above and is never filed like this; neither is a row
+whose total did not read on its one pass, nor one that finished when only
+one row had been filed before a reset (one row back at its comparison is a
+misreading, not a reset). The run is dated to the pass that read it. The
+log says `finished in 22:48 at 4:30:42 on the board's last pass ... filed
+from that pass: the board has been reset`. The race board is not touched:
+an ordered event keeps the rule under *The broadcast's last pass* below,
+and `last_pass_finish` returns nothing for an entry with an ordered
+roster. Over the 51 captures (`audit-arcathlon.sh`) this files those three
+tenth games and moves no other row.
+
+A pass already replayed keeps its nine rows: `arcathlon-db/vod-<id>.db` is
+what the replay wrote, so the VOD has to be replayed again with a build
+that has the rule before `import-marathons.sh <id>` can land ten.
 
 ## Live, a marathon records nothing
 

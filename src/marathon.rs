@@ -182,6 +182,16 @@ const SKIPPED_PASSES: u32 = 3;
 /// seconds before or after it.
 const CLOSE_AHEAD_MS: i64 = 10_000;
 
+/// How far the segment a row shows on the board's last pass may sit from
+/// the difference between its cumulative and the row above's and still be
+/// the finish that pass shows (`Marathon::last_pass_finish`). The board
+/// prints whole seconds, each cell rounded on its own.
+pub const LAST_PASS_SLACK_MS: i64 = SEGMENT_SLACK_MS;
+
+/// Rows this tracker filed that must show their comparisons again, on one
+/// pass, for the pass to be the board reset (`Marathon::board_reset`).
+const RESET_ROWS: usize = 2;
+
 /// A game the board says is finished, ready to be recorded as a run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Completion {
@@ -362,6 +372,14 @@ struct Slot {
     /// rather than for a baseline.
     #[serde(default)]
     on_watch: bool,
+    /// The last pass this row's cumulative column read at all, and the
+    /// total as that pass had it: what `last_pass_finish` holds a single
+    /// reading to. The total of a later pass will not do — by the close the
+    /// timer may be another game's.
+    #[serde(default)]
+    last_cum_ms: Option<i64>,
+    #[serde(default)]
+    last_cum_total_ms: Option<i64>,
 }
 
 impl Slot {
@@ -1585,6 +1603,14 @@ impl Marathon {
                 self.slots[j] = Slot::default();
             }
         }
+        // The splits reset under the tracker: the run is over, and a finish
+        // the pass before this one showed has had the only pass it will get.
+        // Asked before this pass's rows are read, which would take the row's
+        // comparison coming back for a misreading withdrawn.
+        let mut at_reset = Vec::new();
+        if self.board_reset(&board.rows, &alignment) {
+            at_reset = self.last_pass_finish("the board has been reset");
+        }
         // Rows this pass adds to the board that already carry a time. One is
         // a game that has just been finished; ten at once is a numbered
         // board arriving with its ten comparison times. Rows without a time
@@ -1641,6 +1667,10 @@ impl Marathon {
             let mut cells = read_cells(row);
             self.carry_hour(i, &mut cells);
             self.slots[i].seen += 1;
+            if cells.cumulative_ms.is_some() {
+                self.slots[i].last_cum_ms = Some(at_ms);
+                self.slots[i].last_cum_total_ms = total_ms;
+            }
             if row.cells.is_empty() {
                 if any_cells {
                     self.slots[i].blank_passes += 1;
@@ -1680,7 +1710,8 @@ impl Marathon {
         // Which of the configured events this board is, before anything is
         // filed under one of its games.
         self.identify();
-        let out = self.harvest(at_ms, total_ms);
+        let mut out = at_reset;
+        out.append(&mut self.harvest(at_ms, total_ms));
         // A row recorded puts the runner on the next game: past the category
         // row under it, whose cumulative often never reads and must not be
         // the row everything below waits on.
@@ -2310,16 +2341,18 @@ impl Marathon {
     /// the row above's cumulative plus the segment is where the total
     /// stands, a few seconds either way. A row still being run shows its
     /// comparison, and that sum lands well ahead of the total or on it
-    /// only in the last seconds of a game run to the second. Ordered
-    /// boards only: the runner's row is what says which row it could be.
+    /// only in the last seconds of a game run to the second. That is the
+    /// ordered board's rule: the runner's row is what says which row it
+    /// could be. A board without an order (an Arcathlon) has its own,
+    /// `last_pass_finish`.
     pub fn close(&mut self, at_ms: i64) -> Vec<Completion> {
         let mut out = Vec::new();
+        if !self.ordered() {
+            return self.last_pass_finish("the broadcast has ended");
+        }
         let Some(total) = self.total_ms.or(self.last_total_ms) else {
             return out;
         };
-        if !self.ordered() {
-            return out;
-        }
         for i in 0..self.slots.len() {
             if self.slots[i].recorded.is_some() || i % 2 == 1 || self.runner.is_some_and(|r| i > r)
             {
@@ -2389,6 +2422,164 @@ impl Marathon {
                 cumulative_ms: cum,
                 started_at_ms: at_ms - seg,
                 ended_at_ms: at_ms,
+                segment_derived: false,
+                backfilled: false,
+            });
+        }
+        out
+    }
+
+    /// Has the board been put back to its comparisons? When a run is over
+    /// he resets the splits, and every row he played shows the time to beat
+    /// again. Told by the rows this tracker filed: at least [`RESET_ROWS`]
+    /// of them, each filed at a time that is not its comparison, read
+    /// exactly their comparison on this pass, and not one still reads what
+    /// it was filed at. One row doing that is a digit slipped; a finished
+    /// row keeps its time, so two at once with none holding is the board
+    /// itself. Never on an ordered board, whose rows are placed and judged
+    /// by where the runner is.
+    fn board_reset(&self, rows: &[BoardRow], alignment: &[Option<usize>]) -> bool {
+        if self.rosters.any_ordered() {
+            return false;
+        }
+        let (mut back, mut still) = (0, 0);
+        for (row, slot) in rows.iter().zip(alignment.iter()) {
+            let Some(s) = slot.and_then(|i| self.slots.get(i)) else {
+                continue;
+            };
+            let (Some(filed), Baseline::Was(was)) = (s.recorded, s.baseline) else {
+                continue;
+            };
+            if (filed - was).abs() <= SEGMENT_SLACK_MS {
+                continue;
+            }
+            match read_cells(row).cumulative_ms {
+                Some(c) if c == was => back += 1,
+                Some(c) if (c - filed).abs() <= SEGMENT_SLACK_MS => still += 1,
+                _ => {}
+            }
+        }
+        back >= RESET_ROWS && still == 0
+    }
+
+    /// A finish the board showed on its last pass and never again: filed
+    /// from that one pass, when three readings that have nothing to do with
+    /// each other say the same thing.
+    ///
+    /// Every completion is held to two passes a good minute apart, because
+    /// one pass in a few damages a digit. The event's last game cannot
+    /// always meet that. He finishes, and within the minute the splits are
+    /// reset or the scene changes: on 2946322488 TMNT read 22:48 / 4:30:42
+    /// on one pass and the next showed the comparisons again; on
+    /// 2925072423 it read 24:45 / 4:30:23 on one pass and the next was
+    /// another game's pane. Nine rows recorded of ten, both days, with the
+    /// tenth on the board.
+    ///
+    /// So when the board is gone (reset: `board_reset`; let go for another
+    /// board; the broadcast over: `close`), a row not yet filed is filed
+    /// from its last reading where all of this holds:
+    ///
+    /// - that reading is the last the row's cumulative column gave, and the
+    ///   row above has not been read since either: the board's last pass,
+    ///   not a reading it later took back;
+    /// - the row above is filed, and the row's segment column on that pass
+    ///   is its cumulative less the row above's, to the second: the board's
+    ///   own equation, which a digit slipped in either column breaks, and a
+    ///   row still being run does not satisfy (it shows its comparison,
+    ///   measured from the comparison above, or nothing);
+    /// - the marathon total as read on that pass stands at the cumulative:
+    ///   not more than a few seconds short of it, and not three minutes
+    ///   past it.
+    ///
+    /// One misread pass cannot mint a row this way: it would have to
+    /// misread two columns so that they cancel, on the pass the timer says
+    /// a game ended. The first row has no row above and is never filed
+    /// here. Ordered boards (the race) have their own rule in `close`, and
+    /// an entry that may be one is left to it.
+    pub fn last_pass_finish(&mut self, why: &str) -> Vec<Completion> {
+        let mut out = Vec::new();
+        if self.rosters.any_ordered() {
+            return out;
+        }
+        for i in 1..self.slots.len() {
+            let slot = &self.slots[i];
+            if slot.recorded.is_some() {
+                continue;
+            }
+            let Some(read_at) = slot.last_cum_ms else {
+                continue;
+            };
+            if self.slots[i - 1].last_cum_ms.is_some_and(|t| t > read_at) {
+                continue;
+            }
+            let Some(cum) = slot
+                .cumulative_votes
+                .iter()
+                .filter(|(_, v)| v.last_ms == read_at)
+                .map(|(c, _)| *c)
+                .max()
+            else {
+                continue;
+            };
+            let Some(seg) = slot
+                .segment_votes
+                .iter()
+                .filter(|((c, _), v)| *c == cum && v.last_ms == read_at)
+                .map(|((_, s), _)| *s)
+                .max()
+            else {
+                continue;
+            };
+            let (Some(above), Some(total)) = (self.slots[i - 1].recorded, slot.last_cum_total_ms)
+            else {
+                continue;
+            };
+            if cum <= above
+                || (cum - above - seg).abs() > LAST_PASS_SLACK_MS
+                || cum > total + CLOSE_AHEAD_MS
+                || cum + JUST_NOW_MS < total
+                || !self.coherent(i, cum)
+                || self.already_filed(i, cum, 1_000)
+            {
+                continue;
+            }
+            let Some(read) = self.slots[i].name().map(str::to_string) else {
+                continue;
+            };
+            let canonical = self.canonical(i).map(str::to_string);
+            let unmatched = canonical.is_none();
+            let game = canonical.unwrap_or_else(|| read.clone());
+            if self.floors.get(&game).is_some_and(|floor| seg < *floor) {
+                self.refuse(i);
+                continue;
+            }
+            if unmatched {
+                self.unmatched += 1;
+            }
+            let as_read = (game != read).then_some(read);
+            self.slots[i].recorded = Some(cum);
+            self.slots[i].recorded_at_ms = Some(read_at);
+            self.known.push(cum);
+            self.filed_max = Some(self.filed_max.map_or(cum, |m| m.max(cum)));
+            info!(
+                "marathon row {}: {} finished in {} at {} on the board's last pass (row above {}, total {}); filed from that pass: {why}",
+                i + 1,
+                game,
+                crate::timeparse::format_ms_seconds(seg),
+                crate::timeparse::format_ms_seconds(cum),
+                crate::timeparse::format_ms_seconds(above),
+                crate::timeparse::format_ms_seconds(total)
+            );
+            out.push(Completion {
+                slot: i,
+                game,
+                as_read,
+                unmatched,
+                category: self.category.clone(),
+                segment_ms: seg,
+                cumulative_ms: cum,
+                started_at_ms: read_at - seg,
+                ended_at_ms: read_at,
                 segment_derived: false,
                 backfilled: false,
             });
@@ -3401,6 +3592,11 @@ pub fn row_cumulative_ms(row: &BoardRow) -> Option<i64> {
     read_cells(row).cumulative_ms
 }
 
+/// The segment beside it, by the same decision.
+pub fn row_segment_ms(row: &BoardRow) -> Option<i64> {
+    read_cells(row).segment_ms
+}
+
 /// A name that is a bracketed category row: it opens with a bracket, or
 /// closes with one and opens with none (OCR loses the opening bracket far
 /// more often than the closing one). A game with brackets in its name
@@ -3682,6 +3878,17 @@ pub fn replay_disrupted(cfg: &Config, passes: &[Pass], disrupt: Option<Disruptio
                 // enough passes agree, and then the event is over.
                 if misses >= crate::app::MARATHON_LET_GO {
                     if let Some(m) = state.take() {
+                        // Let go for another board: a finish on the last
+                        // pass of its own is filed, as the run loop files
+                        // it. The checkpoint is the tracker as it was last
+                        // saved, which is before that.
+                        for c in m
+                            .clone()
+                            .last_pass_finish("another board has taken its place")
+                        {
+                            recorded.push((c.cumulative_ms, c.game.clone(), c.ended_at_ms));
+                            out.push(c);
+                        }
                         checkpoint = Some((m, last_at));
                     }
                 }
@@ -3873,6 +4080,232 @@ mod tests {
         let rosters = crate::roster::Rosters::parse(include_str!("../assets/big20-roster.toml"))
             .expect("the shipped Big 20 roster parses");
         Marathon::new("Big 20 #23 run".into(), Arc::new(rosters))
+    }
+
+    /// A numbered board of four games, played down to the last: three filed
+    /// on two passes each, and the fourth finished at 39:00 (10:30 after
+    /// the third's 28:30) with one pass of the board read since. Returns
+    /// the tracker as that pass leaves it, and when the pass was.
+    fn the_last_game_read_once(last: &[&str], total: Option<i64>) -> (Marathon, i64) {
+        let mut m = tracker();
+        let min = |x: i64| x * 60_000;
+        let pass = |a: &[&str], b: &[&str], c: &[&str], d: &[&str]| {
+            board(
+                Some("Arcathlon #2"),
+                vec![
+                    row("Battletoads", a),
+                    row("Contra", b),
+                    row("Rygar", c),
+                    row("TMNT 1", d),
+                ],
+            )
+        };
+        let (a, b, c, d) = (
+            ["10:00", "10:00"],
+            ["10:00", "20:00"],
+            ["10:00", "30:00"],
+            ["10:00", "40:00"],
+        );
+        let (ra, rb, rc) = (
+            ["-1:00", "9:00", "9:00"],
+            ["-30.0", "10:30", "19:30"],
+            ["-1:30", "9:00", "28:30"],
+        );
+        // The board as it opens, with the times to beat.
+        for t in 0..3 {
+            assert!(m
+                .observe(&pass(&a, &b, &c, &d), min(t), Some(min(t)))
+                .is_empty());
+        }
+        let mut filed = Vec::new();
+        for (t, total) in [(9, 540_000), (10, 570_000)] {
+            filed.extend(m.observe(&pass(&ra, &b, &c, &d), min(t), Some(total)));
+        }
+        for (t, total) in [(20, 1_170_000), (21, 1_200_000)] {
+            filed.extend(m.observe(&pass(&ra, &rb, &c, &d), min(t), Some(total)));
+        }
+        for (t, total) in [(29, 1_710_000), (30, 1_740_000)] {
+            filed.extend(m.observe(&pass(&ra, &rb, &rc, &d), min(t), Some(total)));
+        }
+        let got: Vec<(usize, i64, i64)> = filed
+            .iter()
+            .map(|c| (c.slot, c.segment_ms, c.cumulative_ms))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 540_000, 540_000),
+                (1, 630_000, 1_170_000),
+                (2, 540_000, 1_710_000)
+            ]
+        );
+        // The last game, on the one pass the board gives it.
+        let at = min(40);
+        assert!(
+            m.observe(&pass(&ra, &rb, &rc, last), at, total).is_empty(),
+            "one pass is not two"
+        );
+        (m, at)
+    }
+
+    /// The board's comparisons, as it reads once the splits are reset.
+    fn reset_board() -> Board {
+        board(
+            Some("Arcathlon #2"),
+            vec![
+                row("Battletoads", &["10:00", "10:00"]),
+                row("Contra", &["10:00", "20:00"]),
+                row("Rygar", &["10:00", "30:00"]),
+                row("TMNT 1", &["10:00", "40:00"]),
+            ],
+        )
+    }
+
+    /// The event's last game is on the board for one pass, and the next
+    /// shows the comparisons again: he reset the splits. Arcathlon #2 on
+    /// 2026-12-01 (VOD 2946322488), TMNT 22:48 / 4:30:42 under Rygar's
+    /// 4:07:54 with the total at 4:30:42, nine rows recorded of ten. The
+    /// row's two columns, the row above and the total say one thing, and
+    /// the row is filed from that pass, dated to it.
+    #[test]
+    fn a_finish_read_once_before_the_board_resets_is_filed() {
+        let finish = ["+1:00", "10:30", "39:00"];
+        let (mut m, at) = the_last_game_read_once(&finish, Some(2_340_500));
+        let out = m.observe(&reset_board(), at + 60_000, Some(2_340_500));
+        assert_eq!(out.len(), 1, "{out:?}");
+        let c = &out[0];
+        assert_eq!(
+            (c.slot, c.game.as_str(), c.segment_ms, c.cumulative_ms),
+            (3, "TMNT 1", 630_000, 2_340_000)
+        );
+        assert_eq!((c.started_at_ms, c.ended_at_ms), (at - 630_000, at));
+        // Once, however long the reset board stands.
+        assert!(m
+            .observe(&reset_board(), at + 120_000, Some(2_340_500))
+            .is_empty());
+        assert!(m.close(at + 180_000).is_empty());
+    }
+
+    /// The same finish with the broadcast ending on it, or the board let go
+    /// for another: no pass ever shows the reset, and the close files it.
+    /// Arcathlon #2 on 2026-11-10 (VOD 2925072423): TMNT 24:45 / 4:30:23 on
+    /// the last pass before the scene changed.
+    #[test]
+    fn a_finish_read_once_before_the_broadcast_ends_is_filed() {
+        let finish = ["+1:00", "10:30", "39:00"];
+        let (mut m, at) = the_last_game_read_once(&finish, Some(2_340_500));
+        let out = m.close(at + 3_600_000);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(
+            (out[0].slot, out[0].segment_ms, out[0].cumulative_ms),
+            (3, 630_000, 2_340_000)
+        );
+        assert_eq!(out[0].ended_at_ms, at);
+        assert!(m.close(at + 3_660_000).is_empty(), "filed once");
+
+        // Each column rounded on its own: a second between them is the
+        // board's, as 24:45 beside 4:30:23 less 4:05:37 was.
+        let (mut m, _) = the_last_game_read_once(&["10:29", "39:00"], Some(2_340_500));
+        assert_eq!(m.close(0).len(), 1);
+    }
+
+    /// What one pass cannot do alone. A digit slipped in either column
+    /// breaks the board's equation; a total that did not read, or stands
+    /// somewhere else, is no witness; and a row still being run shows its
+    /// comparison. None of them is filed, at a reset or at the close.
+    #[test]
+    fn a_single_pass_the_board_does_not_bear_out_is_not_filed() {
+        let total = Some(2_340_500);
+        let cases: [(&[&str], Option<i64>, &str); 6] = [
+            (&["10:30", "39:08"], total, "the cumulative a digit off"),
+            (&["10:38", "39:00"], total, "the segment a digit off"),
+            (&["10:30", "39:00"], None, "no total read on the pass"),
+            (
+                &["10:30", "39:00"],
+                Some(2_040_000),
+                "five minutes ahead of the total",
+            ),
+            (
+                &["10:30", "39:00"],
+                Some(2_640_000),
+                "five minutes behind the total",
+            ),
+            (
+                &["+0.5", "10:00", "40:00"],
+                Some(2_300_000),
+                "the comparison of a game still being run",
+            ),
+        ];
+        for (last, total, why) in cases {
+            let (mut m, at) = the_last_game_read_once(last, total);
+            assert!(m.clone().close(at + 60_000).is_empty(), "close: {why}");
+            assert!(
+                m.observe(&reset_board(), at + 60_000, total).is_empty(),
+                "reset: {why}"
+            );
+        }
+        // One segment cell alone is no cumulative, and no finish.
+        let (mut m, at) = the_last_game_read_once(&["10:30"], total);
+        assert!(m.close(at + 60_000).is_empty());
+    }
+
+    /// A reading the board took back is not its last word, and one row
+    /// showing its comparison again is not a reset. The pass after the
+    /// finish reads the last row at its comparison with the rows above
+    /// still at their results: the single reading was a misreading
+    /// withdrawn, and nothing is filed for it then or at the close. And a
+    /// finished row misread as its comparison, alone, files nothing early:
+    /// the second pass of the finish does, the ordinary way.
+    #[test]
+    fn a_reading_the_board_took_back_is_not_a_finish() {
+        let (ra, rb, rc) = (
+            row("Battletoads", &["-1:00", "9:00", "9:00"]),
+            row("Contra", &["-30.0", "10:30", "19:30"]),
+            row("Rygar", &["-1:30", "9:00", "28:30"]),
+        );
+        let total = Some(2_340_500);
+        let finish = ["10:30", "39:00"];
+        let (mut m, at) = the_last_game_read_once(&finish, total);
+        let back = board(
+            Some("Arcathlon #2"),
+            vec![
+                ra.clone(),
+                rb.clone(),
+                rc.clone(),
+                row("TMNT 1", &["10:00", "40:00"]),
+            ],
+        );
+        assert!(m.observe(&back, at + 60_000, total).is_empty());
+        assert!(m.close(at + 120_000).is_empty());
+
+        let (mut m, at) = the_last_game_read_once(&finish, total);
+        let one_back = board(
+            Some("Arcathlon #2"),
+            vec![
+                row("Battletoads", &["10:00", "10:00"]),
+                rb.clone(),
+                rc.clone(),
+                row("TMNT 1", &[]),
+            ],
+        );
+        assert!(m.observe(&one_back, at + 60_000, total).is_empty());
+        let again = board(
+            Some("Arcathlon #2"),
+            vec![ra, rb, rc, row("TMNT 1", &finish)],
+        );
+        let out = m.observe(&again, at + 120_000, total);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].cumulative_ms, 2_340_000);
+        assert_eq!(out[0].ended_at_ms, at + 120_000);
+    }
+
+    /// The race board keeps its own rule for the broadcast's last pass
+    /// (`close`): this one never files a row of an ordered event.
+    #[test]
+    fn the_last_pass_rule_is_not_the_race_boards() {
+        let mut m = race_tracker();
+        assert!(m.last_pass_finish("test").is_empty());
+        assert!(!m.board_reset(&[], &[]));
     }
 
     /// A randomized event: undrawn rows print nothing, and a row that gains
