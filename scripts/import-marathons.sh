@@ -8,8 +8,8 @@
 # The live bot records nothing on a marathon board (src/marathon.rs,
 # `sighting`): its timer is the event's total and its rows are read by a
 # replay with its own crops (scripts/replay-arcathlon.sh). This is that
-# replay run the night after (its cron line in scripts/crontab.example is
-# commented out until it has run end to end once; docs/operations.md), so a
+# replay run the night after (cron, 05:30, on since 2026-12-03;
+# docs/operations.md), so a
 # marathon is on the site the next
 # morning. With no ids it takes, oldest first (the oldest expires first),
 # every archived VOD of the channel in live.toml whose title contains

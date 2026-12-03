@@ -297,21 +297,16 @@ which replays every VOD titled Arcathlon that it has not handled yet with
 `replay-arcathlon.sh`, checks the pass, rehearses the import on a copy of
 the database and then imports.
 
-**Its cron line (05:30) is in `scripts/crontab.example` commented out**, and
-`install-cron.sh` installs it as the comment it is. As of 2026-12-01 the
-script has been run on copies of the database only, from a pass replayed by
-hand (`--no-replay`): the replay step inside it and `--deploy` have never
-run. Before taking the `# ` off that line:
-
-1. roll out the build that carries it (`scripts/rollout.sh`);
-2. remove November's junk rows (the marathon totals the bot filed as runs
-   before it stood aside): the script refuses a marathon while the live
-   database holds runs of its own inside it, so that a day is never on the
-   site twice;
-3. run `scripts/import-marathons.sh --dry-run <id>` on one VOD, read
-   `logs/import-marathons.log`, then the same without `--dry-run` and with
-   `--deploy`, and look at the day on the site;
-4. uncomment the line and run `scripts/install-cron.sh`.
+**Its cron line (05:30) has been on since 2026-12-03.** It was held back
+until the script had done a marathon end to end on the box: November's junk
+rows were removed on 11-30 (the script refuses a marathon while the live
+database holds runs of its own inside it, so that a day is never on the
+site twice), and on 2026-12-02 it replayed, checked, rehearsed, imported
+and deployed 2947251815 (Arcathlon #3, 10 rows) in one run. The day before,
+it refused 2946322488 on a false alarm of the audit's key, mended in #218;
+a refusal leaves the pass under `arcathlon-db/` and a line in the log, and
+the day is landed by hand with `import-arcathlon.sh` once the pass has
+been read.
 
 One line per step goes to `logs/import-marathons.log`:
 
