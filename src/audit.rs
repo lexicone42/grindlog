@@ -61,8 +61,8 @@ use anyhow::{Context, Result};
 use crate::board::{game_matches, Board, BoardRow};
 use crate::config::{Config, GameMode};
 use crate::marathon::{
-    clean_name, replay, replay_disrupted, row_cumulative_ms, Completion, DisruptKind, Disruption,
-    Pass, AGREE, AGREE_SPREAD_MS,
+    clean_name, replay, replay_disrupted, row_cumulative_ms, row_segment_ms, Completion,
+    DisruptKind, Disruption, Pass, AGREE, AGREE_SPREAD_MS, LAST_PASS_SLACK_MS,
 };
 use crate::roster::Rosters;
 use crate::timeparse::format_ms_seconds;
@@ -712,32 +712,49 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
         .into_iter()
         .map(|g| g.map(str::to_string))
         .collect();
-    // What each row settled on, in the order it settled.
-    let settled: Vec<Vec<i64>> = (0..width)
+    // What each row settled on, in the order it settled, with the pass that
+    // read it.
+    let mut settled: Vec<Vec<(usize, i64)>> = (0..width)
         .map(|i| {
-            let seen: Vec<(i64, i64)> = full
+            let seen: Vec<(usize, i64, i64)> = full
                 .iter()
-                .filter_map(|p| row_cumulative_ms(&p.board.rows[i]).map(|c| (p.at_ms, c)))
+                .enumerate()
+                .filter_map(|(k, p)| row_cumulative_ms(&p.board.rows[i]).map(|c| (k, p.at_ms, c)))
                 .collect();
             let mut spread: HashMap<i64, (i64, i64, usize)> = HashMap::new();
-            for (t, c) in &seen {
+            for (_, t, c) in &seen {
                 let e = spread.entry(*c).or_insert((*t, *t, 0));
                 e.1 = *t;
                 e.2 += 1;
             }
             seen.iter()
-                .map(|(_, c)| *c)
-                .filter(|c| {
+                .map(|(k, _, c)| (*k, *c))
+                .filter(|(_, c)| {
                     spread[c].2 >= AGREE as usize && spread[c].1 - spread[c].0 >= AGREE_SPREAD_MS
                 })
                 .collect()
         })
+        .collect();
+    // The board put back to its comparisons when the run was over: what the
+    // rows show from there on is the board before anything happened to it,
+    // not what they came to rest on.
+    let mut full = full;
+    if let Some(k) = reset_at(&full, &settled) {
+        full.truncate(k);
+        for row in &mut settled {
+            row.retain(|(at, _)| *at < k);
+        }
+    }
+    let settled: Vec<Vec<i64>> = settled
+        .into_iter()
+        .map(|row| row.into_iter().map(|(_, c)| c).collect())
         .collect();
     // The column is cumulative, so what a row settled on has to be at least
     // what the row above settled on. That is what throws out a misreading
     // that settled: 51:15 read "1:15" on enough passes of one real board to
     // look settled, and it lands under the row above it.
     let (mut floor_first, mut floor_last) = (0, 0);
+    let mut above: Option<i64> = None;
     let rows = (0..width)
         .map(|i| {
             let first = settled[i].iter().find(|&&v| v >= floor_first).copied();
@@ -746,9 +763,17 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
                 .copied()
                 .filter(|v| *v >= floor_last)
                 .collect();
-            let last = came_to_rest(&over);
+            // A finish on the board's last pass has no second reading to
+            // settle with, and is the row's last word all the same where
+            // the board's own arithmetic says so.
+            let last = full
+                .last()
+                .and_then(|p| last_pass_finish(&p.board.rows[i], above))
+                .filter(|c| i > 0 && *c >= floor_last)
+                .or_else(|| came_to_rest(&over));
             floor_first = first.unwrap_or(floor_first);
             floor_last = last.unwrap_or(floor_last);
+            above = last;
             KeyRow {
                 slot: i,
                 read: names[i].clone(),
@@ -761,6 +786,96 @@ pub fn read_board(passes: &[Pass], rosters: &Rosters) -> (Option<String>, Vec<Ke
         })
         .collect();
     (event.map(|i| rosters.event_name(i).to_string()), rows)
+}
+
+/// How many rows must go back to what they first showed, on one pass, for
+/// the pass to be the board reset rather than rows misread.
+const RESET_ROWS: usize = 2;
+
+/// The pass on which the board was put back to its comparisons, where the
+/// log holds one and nothing was run after it.
+///
+/// A row keeps its result once it has one, and the key leans on that twice:
+/// the last settled reading is what a row came to rest on, and a row that
+/// goes back to an earlier value was misread (`came_to_rest`). Both fail at
+/// the one moment LiveSplit itself takes the results away. When the run is
+/// over he resets the splits, and every row shows its comparison again; a
+/// replay that reads one pass of that board (or an hour of it) has each
+/// played row "go back" to its first value. For the games finished early
+/// the result still outvotes the comparison and nothing shows. For the last
+/// ones it does not: on 2946322488 Robowarrior read its comparison on 247
+/// passes and its result on 59, Rygar 286 and 27, the reset board was read
+/// once, and the key called both "not played" —
+/// two right rows "the board does not account for", and an import refused.
+///
+/// So: the first pass on which at least [`RESET_ROWS`] rows that had left
+/// their first value read exactly that value again, and not one such row
+/// still reads what it had come to. A misreading does that to one row at a
+/// time. And only where no row settles afterwards on a value it had not
+/// shown before, which is what a second run of the event would do; that
+/// broadcast is read as it always was.
+fn reset_at(full: &[&Pass], settled: &[Vec<(usize, i64)>]) -> Option<usize> {
+    let firsts: Vec<Option<i64>> = {
+        let mut floor = 0;
+        settled
+            .iter()
+            .map(|row| {
+                let first = row.iter().map(|(_, v)| *v).find(|v| *v >= floor);
+                floor = first.unwrap_or(floor);
+                first
+            })
+            .collect()
+    };
+    let mut next = vec![0usize; settled.len()];
+    let mut current: Vec<Option<i64>> = vec![None; settled.len()];
+    for (k, p) in full.iter().enumerate() {
+        let (mut back, mut still) = (0, 0);
+        for i in 0..settled.len() {
+            while next[i] < settled[i].len() && settled[i][next[i]].0 < k {
+                current[i] = Some(settled[i][next[i]].1);
+                next[i] += 1;
+            }
+            let (Some(now), Some(first)) = (current[i], firsts[i]) else {
+                continue;
+            };
+            if now == first {
+                continue;
+            }
+            match row_cumulative_ms(&p.board.rows[i]) {
+                Some(c) if c == first => back += 1,
+                Some(c) if c == now => still += 1,
+                _ => {}
+            }
+        }
+        if back < RESET_ROWS || still > 0 {
+            continue;
+        }
+        let nothing_new = settled.iter().all(|row| {
+            row.iter()
+                .filter(|(at, _)| *at >= k)
+                .all(|(_, v)| row.iter().any(|(at, w)| *at < k && w == v))
+        });
+        return nothing_new.then_some(k);
+    }
+    None
+}
+
+/// What a row finished at on the board's last pass, where it did: the
+/// cumulative it shows there, when its segment beside it is the difference
+/// from what the row above came to rest on, to the second.
+///
+/// A value counts for the key once two passes a good minute apart agree on
+/// it, and a game finished on the last pass the board was read has only the
+/// one: on 2925072423 the scene changed within the minute of TMNT's finish
+/// (24:45 / 4:30:23 under Rygar's 4:05:37), on 2946322488 the splits were
+/// reset within it (22:48 / 4:30:42 under 4:07:54). One reading is a digit
+/// slip as easily as a time, so it is taken only with the board's own
+/// equation behind it: both columns would have to be damaged in ways that
+/// cancel. The tracker files such a row on the same evidence and the total
+/// (`Marathon::last_pass_finish`).
+fn last_pass_finish(row: &BoardRow, above: Option<i64>) -> Option<i64> {
+    let (above, cum, seg) = (above?, row_cumulative_ms(row)?, row_segment_ms(row)?);
+    (cum > above && (cum - above - seg).abs() <= LAST_PASS_SLACK_MS).then_some(cum)
 }
 
 /// What a row came to rest on, from its settled readings in order. The last
@@ -1099,6 +1214,135 @@ mod tests {
         // Nothing to canonicalise against, so a row is known by its reading.
         assert_eq!(rows[5].game, None);
         assert_eq!(rows[5].read.as_deref(), Some("Zelda"));
+    }
+
+    /// One pass of a board of six, each row with its segment and cumulative.
+    fn timed(at_ms: i64, rows: &[(&str, &str, &str)]) -> Pass {
+        Pass {
+            at_ms,
+            total_ms: None,
+            watched_from_ms: None,
+            board: Board {
+                title: Some("Arcathlon".into()),
+                subtitle: None,
+                counter: None,
+                rows: rows
+                    .iter()
+                    .map(|(name, seg, cum)| BoardRow {
+                        name: Some((*name).to_string()),
+                        cells: vec![(*seg).to_string(), (*cum).to_string()],
+                        y: 0,
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    const COMPARISONS: [(&str, &str, &str); 6] = [
+        ("Battletoads", "10:00", "10:00"),
+        ("Blaster Master", "10:00", "20:00"),
+        ("Contra", "10:00", "30:00"),
+        ("Guerrilla War", "10:00", "40:00"),
+        ("Rygar", "10:00", "50:00"),
+        ("TMNT 1", "10:00", "1:00:00"),
+    ];
+    const RESULTS: [(&str, &str, &str); 6] = [
+        ("Battletoads", "9:00", "9:00"),
+        ("Blaster Master", "10:00", "19:00"),
+        ("Contra", "10:00", "29:00"),
+        ("Guerrilla War", "10:00", "39:00"),
+        ("Rygar", "10:30", "49:30"),
+        ("TMNT 1", "9:30", "59:00"),
+    ];
+
+    /// A broadcast of that board, a pass a minute: the comparisons for ten
+    /// passes, then the first `n` rows at their results from the passes in
+    /// `from` on, to pass `len`.
+    fn played(from: &[usize], len: usize) -> Vec<Pass> {
+        (0..len)
+            .map(|k| {
+                let mut rows = COMPARISONS;
+                for (i, f) in from.iter().enumerate() {
+                    if k >= *f {
+                        rows[i] = RESULTS[i];
+                    }
+                }
+                timed(k as i64 * 60_000, &rows)
+            })
+            .collect()
+    }
+
+    fn mins(m: i64, s: i64) -> Option<i64> {
+        Some(m * 60_000 + s * 1000)
+    }
+
+    /// The splits reset when the run is over, and every row shows its
+    /// comparison again. A row finished late in the event has then stood at
+    /// its comparison for longer than at its result, and "went back to a
+    /// value it showed before, so the other was a misreading" called it
+    /// not played: Robowarrior and Rygar on 2946322488, both recorded
+    /// right, both "the board does not account for". What the rows came to
+    /// rest on is what they showed before the reset.
+    #[test]
+    fn a_board_reset_at_the_end_is_not_what_its_rows_came_to_rest_on() {
+        let from = [10, 12, 14, 16, 18, 20];
+        let mut passes = played(&from, 22);
+        // One row misread as its comparison mid-event, the rest holding:
+        // not a reset, and what follows it still counts.
+        passes[19].board.rows[0].cells = vec!["10:00".into(), "10:00".into()];
+        let n = passes.len() as i64;
+        passes.push(timed(n * 60_000, &COMPARISONS));
+        let (_, rows) = read_board(&passes, &Rosters::default());
+        assert_eq!(rows[0].last, mins(9, 0));
+        assert_eq!(rows[4].first, mins(50, 0));
+        assert_eq!(rows[4].last, mins(49, 30), "four passes against nineteen");
+        assert_eq!(rows[5].last, mins(59, 0));
+
+        // An hour of the reset board changes nothing.
+        passes.extend((1..60).map(|k| timed((n + k) * 60_000, &COMPARISONS)));
+        let (_, rows) = read_board(&passes, &Rosters::default());
+        assert_eq!(rows[4].last, mins(49, 30));
+        assert_eq!(rows[5].last, mins(59, 0));
+
+        // A second run after the reset is a broadcast read as it always
+        // was: its first game's new time is the row's last word.
+        let n = passes.len() as i64;
+        let mut again = COMPARISONS;
+        again[0] = ("Battletoads", "8:00", "8:00");
+        passes.extend((0..3).map(|k| timed((n + k) * 60_000, &again)));
+        let (_, rows) = read_board(&passes, &Rosters::default());
+        assert_eq!(rows[0].last, mins(8, 0));
+    }
+
+    /// A game finished on the last pass the board was read has one reading
+    /// and no second to settle with. It is the row's last word where its
+    /// segment is its cumulative less what the row above came to rest on;
+    /// a reading the arithmetic does not bear out is a digit slipped, as
+    /// one reading always was.
+    #[test]
+    fn a_finish_on_the_boards_last_pass_counts_with_the_arithmetic_behind_it() {
+        let from = [10, 12, 14, 16, 18];
+        let rest = |last: (&'static str, &'static str, &'static str)| {
+            let mut passes = played(&from, 22);
+            let mut rows = RESULTS;
+            rows[5] = last;
+            passes.push(timed(22 * 60_000, &rows));
+            read_board(&passes, &Rosters::default()).1[5].clone()
+        };
+        let row = rest(RESULTS[5]);
+        assert_eq!((row.first, row.last), (mins(60, 0), mins(59, 0)));
+        // Rounded apart by a second, as the board prints them.
+        assert_eq!(rest(("TMNT 1", "9:31", "59:00")).last, mins(59, 0));
+        // And then the splits were reset: the pass before is the last.
+        let mut passes = played(&from, 22);
+        passes.push(timed(22 * 60_000, &RESULTS));
+        passes.push(timed(23 * 60_000, &COMPARISONS));
+        let (_, rows) = read_board(&passes, &Rosters::default());
+        assert_eq!(rows[4].last, mins(49, 30));
+        assert_eq!(rows[5].last, mins(59, 0));
+        // Either column a digit off: one misreading, and no change.
+        assert_eq!(rest(("TMNT 1", "9:30", "59:08")).last, mins(60, 0));
+        assert_eq!(rest(("TMNT 1", "9:38", "59:00")).last, mins(60, 0));
     }
 
     /// The value a row came to rest on: the last, for a row that changed

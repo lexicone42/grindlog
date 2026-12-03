@@ -2206,7 +2206,12 @@ async fn track_marathon(
             if *misses < MARATHON_LET_GO {
                 return state.is_some();
             }
-            if let Some(m) = state.take() {
+            if let Some(mut m) = state.take() {
+                // A finish the board showed on the last pass before it
+                // went has had the only pass it will get.
+                let late = m.last_pass_finish("another board has taken its place");
+                let unmatched = m.unmatched();
+                file_completions(pool, session_id, health, at_ms, unmatched, late).await;
                 info!("marathon over: {}", m.describe());
                 health.event(at_ms, "marathon", format!("{} ended", m.category()));
                 if m.recorded_count() == 0 {
