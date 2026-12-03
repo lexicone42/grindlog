@@ -298,9 +298,9 @@ section's script.
 Nobody has to be there for a marathon to reach the site: a replay of the
 VOD tracks the board (the live bot does not), and
 `scripts/import-marathons.sh` runs that replay, checks it and imports it.
-It is written for cron at 05:30, and its line in `scripts/crontab.example`
-is commented out until the script has done one marathon end to end by hand
-on the box (docs/operations.md, *The nightly marathon import*):
+It runs from cron at 05:30 (on since 2026-12-03, after it had done one
+marathon end to end on the box; docs/operations.md, *The nightly marathon
+import*):
 
 1. It lists the channel's VODs whose title contains "arcathlon", oldest
    first, and skips the ones in `arcathlon-db/marathons-done.txt` and

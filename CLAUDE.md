@@ -142,8 +142,7 @@ Three rules that must not be got wrong:
   2026), so a pane that sights an event board (`marathon::sighting`: the
   header's title, three rows naming three shipped games, or two games as
   the header) suspends the timer until the board goes. The marathon lands
-  the night after through `scripts/import-marathons.sh` (written for cron at 05:30, its line in
-  `scripts/crontab.example` commented out until it has run end to end once:
+  the night after through `scripts/import-marathons.sh` (in cron at 05:30 since 2026-12-03:
   replay, sanity, audit, a rehearsal on a copy with before/after counts,
   then the import). A new event needs its roster in
   `assets/arcathlon-rosters.toml` and a rebuild, or its rows are filed as
