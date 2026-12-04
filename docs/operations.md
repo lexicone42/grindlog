@@ -274,10 +274,10 @@ downloading (a fresh `.part` file); it stops before a download would leave
 less than `ARCHIVE_FLOOR_GB` (default 100) free; `flock` keeps two runs from
 overlapping; an interrupted download resumes. `--dry-run` lists what it
 would fetch and the space it needs and downloads nothing; `--max N` caps a
-run. The cron line in `crontab.example` is commented out: enabling it
-commits about 5 GB of disk per broadcast day for good, which is the owner's
-call. Until it is on, run it by hand at least monthly, and at once when a
-day matters (a race, an event, a day a fix will want to be proven on).
+run. The cron line in `crontab.example` runs it at 01:00 (on since 2026-12-04,
+the owner's call: about 5 GB of disk per broadcast day, kept). Moving files
+on to the NAS is still done by hand; a file moved there stays listed in
+`index.tsv` and is not fetched again.
 
 ## The clock
 
