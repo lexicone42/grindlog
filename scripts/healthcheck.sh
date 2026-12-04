@@ -83,7 +83,9 @@ LOG=logs/live.log
 OBS=obs-live.jsonl
 STATE=logs/health-state
 mkdir -p "$STATE"
-# NG_NOW (epoch seconds) reads the signals as of another moment: the tests,
+# NG_NOW (epoch seconds) is the moment the log and database signals are
+# measured against (the active-hours test, the clock check and the process
+# signals still read the real box): the tests,
 # and a replay of a day's log and database after the fact.
 now=${NG_NOW:-$(date +%s)}
 alerts=()
