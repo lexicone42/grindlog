@@ -233,6 +233,9 @@ struct Run {
     /// until the next reading goes DOWN; when it does, this is where the run
     /// really died, not the 5.00.
     before_offset_ms: Option<i64>,
+    /// Set once the timer has been seen to pass an hour on a pane that
+    /// shows no hours digit (see [`Run::hour_carried`]).
+    hour_carry: bool,
 }
 
 /// Is `v` the expected reading with its leading digits dropped? "1:56.71"
@@ -324,7 +327,57 @@ impl Run {
             joined_ms: v,
             joined_at: t,
             before_offset_ms: None,
+            hour_carry: false,
         }
+    }
+
+    /// The reading with the hours a narrow pane cannot show put back. A
+    /// pane sized for "59:59.77" has no room for "1:00:00.27": the hours
+    /// digit falls outside the crop and the timer reads "00:00.27", which
+    /// was filed as a reset at 59:59 and a new run, and the finish as a
+    /// time an hour short (Gargoyle's Quest II on 2026-11-05: a 1:18:02
+    /// filed as a reset at 59:59.77 and an 18:02.69 finish, far under his
+    /// best of 36:42). The carry is taken up only at the crossing itself:
+    /// the last good reading within ten seconds under a whole hour, and
+    /// the new one where the clock should be, less whole hours, to within
+    /// a second and a half. A reset there with a new run started in step
+    /// with the old one to that margin is not a thing that happens. Once
+    /// taken up it holds for the run: every later reading that does not
+    /// fit as read is tried with the hours added, against the clock and
+    /// against the frozen value of a finish. A reading that fits as read
+    /// (a pane that does show the hours) is left alone.
+    fn hour_carried(&mut self, expected: i64, v: i64, cfg: &TrackerConfig) -> i64 {
+        const HOUR: i64 = 3_600_000;
+        if (v - expected).abs() <= cfg.max_jump_ms
+            || (v - self.streak_value).abs() <= cfg.stall_tolerance_ms
+        {
+            return v;
+        }
+        let to_hour = HOUR - self.last_good_ms.rem_euclid(HOUR);
+        let crossing = self.last_good_ms >= HOUR - 10_000
+            && to_hour <= 10_000
+            && expected >= self.last_good_ms + to_hour - 1_500;
+        if !self.hour_carry && !crossing {
+            return v;
+        }
+        let hours = (expected - v + HOUR / 2).div_euclid(HOUR);
+        let slack = if self.hour_carry {
+            cfg.max_jump_ms
+        } else {
+            1_500
+        };
+        if hours >= 1 && (v + hours * HOUR - expected).abs() <= slack {
+            self.hour_carry = true;
+            return v + hours * HOUR;
+        }
+        if self.hour_carry {
+            let hours = (self.streak_value - v + HOUR / 2).div_euclid(HOUR);
+            if hours >= 1 && (v + hours * HOUR - self.streak_value).abs() <= cfg.stall_tolerance_ms
+            {
+                return v + hours * HOUR;
+            }
+        }
+        v
     }
 
     /// Where the run really stood when it ended: a run that died in its
@@ -447,6 +500,7 @@ impl Tracker {
         let last_raw = run.last_raw;
         run.last_raw = v;
         let expected = run.last_good_ms + (t - run.last_good_at);
+        let v = run.hour_carried(expected, v, cfg);
         // A low reading — unless it is the running timer with its leading
         // digits lost, which is low only in appearance and must not count as
         // the countdown that would vouch for the next such fragment.
@@ -1396,6 +1450,74 @@ mod tests {
         let smoothed = s.tr.smoothed_now(now).unwrap();
         assert!((smoothed - 10_000).abs() <= 100, "smoothed={smoothed}");
         assert_eq!(s.tr.smoothed_now(now + 5000).unwrap(), smoothed + 5000);
+    }
+
+    #[test]
+    fn a_pane_with_no_hours_digit_carries_the_hour() {
+        // Gargoyle's Quest II, 2026-11-05, at 2 fps: the pane reads
+        // "59:59.77" and then "00:00.21", "00:00.78", ... for the rest of a
+        // run that finished at 1:18:02.69, shown as "18:02.69".
+        const HOUR: i64 = 3_600_000;
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (3_280_000, Vec::new());
+        while t < 4_682_500 {
+            let shown = if t + 500 >= HOUR {
+                t + 500 - HOUR
+            } else {
+                t + 500
+            };
+            feed_2fps(&mut tr, &mut t, Obs::Time(shown), &mut ev);
+        }
+        assert_eq!(ev.len(), 1, "one run, no reset at the hour: {ev:?}");
+        assert!(matches!(ev[0], Event::Started { .. }), "{ev:?}");
+        assert!((tr.smoothed_now(t).unwrap() - t).abs() <= 100);
+        // The finish freezes on the clipped value and is filed whole.
+        for _ in 0..40 {
+            feed_2fps(&mut tr, &mut t, Obs::Time(4_682_690 - HOUR), &mut ev);
+            if ev.len() > 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            ev.last(),
+            Some(&Event::Finished {
+                final_ms: 4_682_690
+            }),
+            "{ev:?}"
+        );
+    }
+
+    #[test]
+    fn a_reset_near_the_hour_is_still_a_reset() {
+        // He gives up at 59:55 and the timer sits at zero: nothing counts
+        // on in step with the old clock, so nothing is carried.
+        let mut tr = Tracker::new(cfg());
+        let (mut t, mut ev) = (3_500_000, Vec::new());
+        while t < 3_595_000 {
+            let v = t + 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        for _ in 0..20 {
+            feed_2fps(&mut tr, &mut t, Obs::Time(0), &mut ev);
+        }
+        assert!(
+            matches!(
+                ev.last(),
+                Some(Event::Reset {
+                    reason: ResetReason::Zeroed,
+                    ..
+                })
+            ),
+            "{ev:?}"
+        );
+        // And a new run started a few seconds later is a new run.
+        let mut v = 0;
+        for _ in 0..20 {
+            v += 500;
+            feed_2fps(&mut tr, &mut t, Obs::Time(v), &mut ev);
+        }
+        assert!(matches!(ev.last(), Some(Event::Started { .. })), "{ev:?}");
+        assert!(tr.smoothed_now(t).unwrap() < 60_000);
     }
 
     /// Feeds `(t, obs)` at 2 fps like the live capture and collects events.
