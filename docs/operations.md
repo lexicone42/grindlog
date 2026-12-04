@@ -178,8 +178,19 @@ cron's file), one block per VOD:
   minted spelling looks like (`MONSIer rary [Any%]`);
 - `MINTED` — a replay row under a name nothing knows: the replay's own
   mistake, and the reason an import is refused;
+- `MARATHON` — on a day with a marathon, one line with the number of rows
+  the marathon import landed for the VOD (`import-arcathlon.sh`: a `vod`
+  session of it holding nothing but category `Arcathlon`). Those rows come
+  from a replay of their own that tracks the board; live records nothing
+  on a marathon board and neither does this replay of `live.toml`, so they
+  are set aside, not held against it. Before that every one read
+  `LIVE-ONLY`: ten on 2026-12-02 (2947251815), where nothing else
+  differed, and ten of the nineteen on 11-30 (2945411961), in front of
+  the nine that were real (below);
 - and last a one-line count, `self-audit <vod>: LIVE-ONLY n (UNNAMED m)
-  REPLAY-ONLY n  MINTED n  against live [and the import]`, followed by
+  REPLAY-ONLY n  MINTED n  [MARATHON n]  against live [and the import]`
+  (`MARATHON` only on a day that has one; it never counts towards the
+  alert), followed by
   `names to vouch for or fix (k): …` when any name was flagged, each once.
   When the LIVE-ONLY and REPLAY-ONLY rows plus the distinct flagged names
   reach `SELF_AUDIT_ALERT` (default 50), the line and the head of the block
@@ -189,6 +200,15 @@ cron's file), one block per VOD:
   night. (Over the 39 blocks of 2026-10-22..11-29, under the earlier
   per-row count and import-only comparison, the total had a median of
   about 25 and passed 50 on 11 days; the threshold has not been re-tuned.)
+
+The nine `LIVE-ONLY` left on 2026-11-30 are the replay's own miss, in the
+first minutes of a scene again: the marathon board went at 23:16 UTC and
+live resumed the tracked game on that pass (header, category, counter and
+rows all for it), while the replay read the header in pieces ("inja Ga:
+Nes", "inja (NES)", "Any% a)") and stayed undecided until 23:33, so
+attempts 97147 to 97155, a 12:14 finish among them, are in the live
+database and not in the pass. An import of that pass with `--replace-live`
+keeps them (below).
 
 A name is known when a shipped roster lists it, it is the tracked game or a
 `[[games]]` entry of `live.toml`, it is vouched for in
