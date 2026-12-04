@@ -24,7 +24,12 @@
 #               neither a running timer is being read (the race clock test
 #               over five minutes) nor another game's title has been on the
 #               pane in the last hour (five days of Dragon Warrior II and
-#               Crystalis in 2026-10 went unrecorded with every signal green)
+#               Crystalis in 2026-10 went unrecorded with every signal green).
+#               A marathon board nobody tracks (an Arcathlon) suspends
+#               recording on purpose: while the session's last "event
+#               board" line in logs/live.log has it up the signal is ok
+#               and says since when (over six hours up alerts), and once
+#               it has gone the two hours count from then
 #
 #   supervisor  the tmux session "ngtimer" exists on the bot's own tmux server
 #               (socket "grindlog") and scripts/run-live.sh is alive in it (the
@@ -78,7 +83,11 @@ LOG=logs/live.log
 OBS=obs-live.jsonl
 STATE=logs/health-state
 mkdir -p "$STATE"
-now=$(date +%s)
+# NG_NOW (epoch seconds) is the moment the log and database signals are
+# measured against (the active-hours test, the clock check and the process
+# signals still read the real box): the tests,
+# and a replay of a day's log and database after the fact.
+now=${NG_NOW:-$(date +%s)}
 alerts=()
 clears=()
 
@@ -486,11 +495,49 @@ fi
 # or the pane names another game, and nothing has been filed. Whatever the
 # cause (a game on no roster, a pane no layout fits, a board lock holding
 # the timer back), it is the one failure every other signal here misses.
+#
+# One silence is meant: a marathon board nobody tracks by its rows (an
+# Arcathlon) suspends the timer until the board goes, and the bot says so in
+# logs/live.log when it takes the board up and when it lets it go. This
+# alerted on each of the daily Arcathlons of 2026-12-01..03, and an alert
+# that fires every day is one nobody reads. So the session's own last
+# "event board" line decides: a board still up is the explanation, and
+# one that has gone starts the two hours again from when it went (the
+# 2026-12-02 alert came 49 seconds after the board went, with the day's
+# first Ninja Gaiden run two minutes old). Only lines since the
+# session opened count, so yesterday's board explains nothing today, and a
+# bot restarted mid-marathon opens a new session and sights the board again
+# within the minute (39 seconds on 2026-12-01). A board up for over six
+# hours is no marathon of his (the longest so far stood 4 h 52 min): a
+# sighting that never lets go suspends recording for good, and that must
+# not read as ok.
 if [ "$open" -gt 0 ] && command -v jq >/dev/null; then
   read -r sid sstart <<<"$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" -separator ' ' "SELECT id, started_at_ms FROM sessions WHERE ended_at_ms IS NULL AND source='hls' ORDER BY id DESC LIMIT 1" 2>/dev/null)"
-  open_for=$(( now - ${sstart:-$((now * 1000))} / 1000 ))
+  sstart_s=$(( ${sstart:-$((now * 1000))} / 1000 ))
+  open_for=$(( now - sstart_s ))
   filed=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "SELECT COUNT(*) FROM runs WHERE session_id = ${sid:-0}" 2>/dev/null || echo 0)
-  if [ "$open_for" -ge 7200 ] && [ "${filed:-0}" -eq 0 ]; then
+  board=$(plain | awk -v since="$(date -u -d "@$sstart_s" +%Y-%m-%dT%H:%M:%S)" \
+    '$1 !~ /^20[0-9][0-9]-/ || $1 < since { next }
+     / event board .*: a marathon nothing here tracks by its rows/ { last = "up " $1 }
+     / event board gone; the timer records again$/ { last = "gone " $1 }
+     END { print last }')
+  board_s=0
+  [ -n "$board" ] && board_s=$(date -d "${board#* }" +%s 2>/dev/null || echo 0)
+  if [ "$board_s" -le 0 ] || [ "$board_s" -gt "$now" ]; then board="" board_s=0; fi
+  board_at=$(date -d "@$board_s" +%H:%M)
+  # Idle is counted from when the timer could last record: the session's
+  # start, or the moment a marathon board went.
+  idle_for=$open_for
+  [ "${board%% *}" = gone ] && idle_for=$(( now - board_s ))
+  if [ "$open_for" -ge 7200 ] && [ "${filed:-0}" -eq 0 ] && [ "${board%% *}" = up ]; then
+    if [ $((now - board_s)) -ge 21600 ]; then
+      check recording-idle 1 "a marathon board has suspended recording for $(( (now - board_s) / 3600 )) h of session #$sid, since $board_at, and nothing filed (a sighting that never let go? logs/live.log 'event board')"
+    else
+      check recording-idle 0 "a marathon board has suspended recording since $board_at ($(( (now - board_s) / 60 )) min of session #$sid); nothing is filed until it goes"
+    fi
+  elif [ "$idle_for" -ge 7200 ] && [ "${filed:-0}" -eq 0 ]; then
+    since=""
+    [ "${board%% *}" = gone ] && since=" (the marathon board went at $board_at, $((idle_for / 3600)) h ago)"
     running=0
     case "$(race_clock "$OBS" unix_ms "$five_min_ago_ms")" in
       few|zero|held|"") ;;
@@ -498,12 +545,14 @@ if [ "$open" -gt 0 ] && command -v jq >/dev/null; then
     esac
     other=$(plain | awk -v since="$(date -u -d "@$((now - 3600))" +%Y-%m-%dT%H:%M:%S)" '$1 >= since && /NOT the tracked game/' | wc -l)
     if [ "$running" = 1 ]; then
-      check recording-idle 1 "a timer has been running and nothing filed in $((open_for / 3600)) h of session #$sid (follow_title? a pane no layout fits? scripts/identity-report.sh)"
-    elif [ "$other" -gt 0 ] && [ "$open_for" -ge 10800 ]; then
-      check recording-idle 1 "another game's pane for $((open_for / 3600)) h of session #$sid and nothing filed ($other title reads in the last hour; follow_title?)"
+      check recording-idle 1 "a timer has been running and nothing filed in $((open_for / 3600)) h of session #$sid$since (follow_title? a pane no layout fits? scripts/identity-report.sh)"
+    elif [ "$other" -gt 0 ] && [ "$idle_for" -ge 10800 ]; then
+      check recording-idle 1 "another game's pane for $((idle_for / 3600)) h of session #$sid and nothing filed$since ($other title reads in the last hour; follow_title?)"
     else
       check recording-idle 0 "nothing filed in $((open_for / 3600)) h, but no timer running and no other game's pane"
     fi
+  elif [ "${filed:-0}" -eq 0 ] && [ "${board%% *}" = gone ] && [ "$open_for" -ge 7200 ]; then
+    check recording-idle 0 "nothing filed in session #$sid, $((idle_for / 60)) min after its marathon board went at $board_at"
   else
     check recording-idle 0 "${filed:-0} run(s) filed in session #${sid:-?} ($((open_for / 60)) min)"
   fi

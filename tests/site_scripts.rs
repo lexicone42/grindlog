@@ -236,3 +236,131 @@ fn without_a_page_list_nothing_is_deleted() {
     );
     assert!(d.removed().is_empty());
 }
+
+/// healthcheck.sh's recording-idle line as of `now`, over a scratch tree: a
+/// database whose one open hls session started at `opened` and has filed
+/// nothing, and a live log of `log` lines ("<seconds> <text>", stamped the
+/// way the bot stamps them, colour codes and all).
+fn recording_idle(now: i64, opened: i64, log: &[(i64, &str)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir_all(d.join("scripts")).unwrap();
+    fs::create_dir_all(d.join("logs")).unwrap();
+    fs::copy(
+        repo().join("scripts/healthcheck.sh"),
+        d.join("scripts/healthcheck.sh"),
+    )
+    .unwrap();
+    let sql = format!(
+        "CREATE TABLE sessions (id INTEGER PRIMARY KEY, started_at_ms INTEGER, ended_at_ms INTEGER, source TEXT);
+         CREATE TABLE runs (id INTEGER PRIMARY KEY, session_id INTEGER);
+         INSERT INTO sessions VALUES (7, {}, NULL, 'hls');",
+        opened * 1000
+    );
+    let made = Command::new("sqlite3")
+        .arg(d.join("ninja-gaiden.db"))
+        .arg(sql)
+        .output()
+        .expect("sqlite3 runs");
+    assert!(made.status.success(), "{}", text(&made));
+    let mut lines = String::new();
+    for (at, what) in log {
+        let stamp = Command::new("date")
+            .args(["-u", "-d", &format!("@{at}"), "+%Y-%m-%dT%H:%M:%S.000000Z"])
+            .output()
+            .expect("date runs");
+        lines += &format!(
+            "\x1b[2m{}\x1b[0m \x1b[32m INFO\x1b[0m ngtwitchtimer::app: {what}\n",
+            String::from_utf8_lossy(&stamp.stdout).trim()
+        );
+    }
+    fs::write(d.join("logs/live.log"), lines).unwrap();
+    let out = Command::new("bash")
+        .arg(d.join("scripts/healthcheck.sh"))
+        .arg("-v")
+        .env("NG_NOW", now.to_string())
+        .env_remove("NG_DB")
+        .env_remove("NG_ALERT_URL")
+        .env_remove("NG_ALERT_MAIL")
+        .output()
+        .expect("bash runs");
+    text(&out)
+        .lines()
+        .find(|l| l.contains("recording-idle"))
+        .unwrap_or_else(|| panic!("no recording-idle line in:\n{}", text(&out)))
+        .to_string()
+}
+
+/// A marathon board nobody tracks suspends recording on purpose, and the
+/// bot says when it takes one up and lets it go. recording-idle alerted on
+/// every Arcathlon day of 2026-12-01..03; it must take the session's own
+/// last "event board" line as the explanation while the board is up, give
+/// the timer two hours again once it has gone, and still alert on a pane
+/// that is another game's with no board to explain it.
+#[test]
+fn a_marathon_board_explains_a_silent_session_only_while_it_is_up() {
+    if !have("bash") || !have("jq") || !have("sqlite3") {
+        return;
+    }
+    const UP: &str = "event board Some(\"Arcathion #4\"): a marathon nothing here tracks by its rows; its timer is the event's total and records nothing until the board goes";
+    const GONE: &str = "event board gone; the timer records again";
+    const OTHER: &str = "layout title: \"Crystalis\" [Any%] — NOT the tracked game";
+    let now = 1_796_335_802; // 2026-12-03T22:10:02Z
+    let h = 3600;
+    let opened = now - 4 * h;
+
+    // The 2026-12-03 alert: four hours in, the board up since minute 25.
+    let up = recording_idle(now, opened, &[(opened + 1500, UP), (now - 60, OTHER)]);
+    assert!(up.starts_with("ok "), "{up}");
+    assert!(
+        up.contains("a marathon board has suspended recording since"),
+        "{up}"
+    );
+
+    // No board: the same pane is the failure the signal exists for. A board
+    // line from before the session opened (yesterday's) explains nothing.
+    let none = recording_idle(now, opened, &[(opened - 20 * h, UP), (now - 60, OTHER)]);
+    assert!(none.starts_with("FAIL"), "{none}");
+    assert!(none.contains("another game's pane for 4 h"), "{none}");
+
+    // Gone ten minutes ago: not yet an alert (2026-12-02's came 49 seconds
+    // after). Gone three hours ago with nothing filed since: an alert again.
+    let went = recording_idle(
+        now,
+        opened,
+        &[(opened + 60, UP), (now - 600, GONE), (now - 60, OTHER)],
+    );
+    assert!(went.starts_with("ok "), "{went}");
+    assert!(
+        went.contains("10 min after its marathon board went"),
+        "{went}"
+    );
+    let long_gone = recording_idle(
+        now,
+        opened,
+        &[(opened + 60, UP), (now - 3 * h, GONE), (now - 60, OTHER)],
+    );
+    assert!(long_gone.starts_with("FAIL"), "{long_gone}");
+    assert!(
+        long_gone.contains("the marathon board went at"),
+        "{long_gone}"
+    );
+
+    // Gone and back: the last line decides.
+    let back = recording_idle(
+        now,
+        opened,
+        &[
+            (opened + 60, UP),
+            (now - 3 * h, GONE),
+            (now - 2 * h, UP),
+            (now - 60, OTHER),
+        ],
+    );
+    assert!(back.starts_with("ok "), "{back}");
+
+    // A sighting that never lets go suspends recording for good.
+    let stuck = recording_idle(now, now - 7 * h, &[(now - 7 * h + 60, UP)]);
+    assert!(stuck.starts_with("FAIL"), "{stuck}");
+    assert!(stuck.contains("suspended recording for 6 h"), "{stuck}");
+}
