@@ -29,7 +29,15 @@
 #   REPLAY-ONLY a replay row live has no counterpart for: a run live missed.
 #   MINTED      a replay row under a name nothing knows: the replay's own
 #               mistake, and the reason an import is refused.
-#   self-audit <id>: LIVE-ONLY n (UNNAMED m)  REPLAY-ONLY n  MINTED n  against
+#   MARATHON    on a day with a marathon, one line: how many rows the
+#               marathon import landed for this VOD (import-arcathlon.sh: a
+#               'vod' session holding nothing but category 'Arcathlon'). They
+#               come from a replay of their own that tracks the board; live
+#               records nothing on a marathon board and neither does this
+#               replay, so they are set aside rather than held against it
+#               (all ten read LIVE-ONLY on 2026-11-30 and 12-02, and hid the
+#               nine real ones of the first day among them).
+#   self-audit <id>: LIVE-ONLY n (UNNAMED m)  REPLAY-ONLY n  MINTED n  [MARATHON n]  against
 #               ...  names to vouch for or fix (k): a, b
 #               the block's last line, the flagged names each listed once;
 #               when the live-only and replay-only rows plus the distinct
@@ -158,10 +166,26 @@ unknown() { grep -qxF -- "$1" "$known" && echo "" || echo " UNNAMED"; }
 # already had read as missed (37 and 33 REPLAY-ONLY on 2026-10-06 and 10-07,
 # against 4 and 1 with the union).
 rows="ss.source='hls' AND r.started_at_ms < $hi AND r.ended_at_ms > $lo"; against="live"
-imported=$(q "$live" "SELECT COALESCE(group_concat(id),'') FROM sessions WHERE source='vod' AND vod_id='$(sqlq "$id")'")
+# The marathon import's sessions are told apart the way import-arcathlon.sh
+# tells its own: a 'vod' session of this VOD whose every run is category
+# 'Arcathlon'. Their rows stay among those a replay row may pair with, as
+# they were, but are not walked below: this replay runs live.toml, which
+# records nothing on a marathon board, so each of them could only ever read
+# LIVE-ONLY. They are counted on a line of their own instead.
+vod_sessions="FROM sessions s WHERE s.source='vod' AND s.vod_id='$(sqlq "$id")'"
+is_marathon="EXISTS (SELECT 1 FROM runs x WHERE x.session_id=s.id)
+  AND NOT EXISTS (SELECT 1 FROM runs x WHERE x.session_id=s.id AND x.category <> 'Arcathlon')"
+imported=$(q "$live" "SELECT COALESCE(group_concat(s.id),'') $vod_sessions")
+marathon=$(q "$live" "SELECT COALESCE(group_concat(s.id),'') $vod_sessions AND $is_marathon")
+other=$(q "$live" "SELECT COALESCE(group_concat(s.id),'') $vod_sessions AND NOT ($is_marathon)")
+walked=$rows
 if [ -n "$imported" ]; then
-  rows="(ss.id IN ($imported) OR ($rows))"; against="live and the import (session $imported)"
+  rows="(ss.id IN ($imported) OR ($walked))"
 fi
+if [ -n "$other" ]; then
+  walked="(ss.id IN ($other) OR ($walked))"; against="live and the import (session $other)"
+fi
+nmarathon=$(q "$live" "SELECT COUNT(*) FROM runs WHERE session_id IN (${marathon:-NULL})")
 # Two rows are counterparts when they are of the same game and category and,
 # when both carry the timer's attempt number, have the same one, else start
 # within thirty seconds; or they end on the same finish (to the millisecond:
@@ -180,7 +204,8 @@ match() { # <game> <category> <ls_attempt or empty> <final ms> <start ms>
 
 rep=$work/rep
 {
-  echo "=== self-audit $id ($(date -Is)): $(q "$db" "SELECT COUNT(*) FROM runs") replay row(s), $(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows") row(s) from $against"
+  echo "=== self-audit $id ($(date -Is)): $(q "$db" "SELECT COUNT(*) FROM runs") replay row(s), $(q "$live" "SELECT COUNT(*) FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $walked") row(s) from $against"
+  [ -n "$marathon" ] && echo "MARATHON    $nmarathon row(s) of the marathon import (session $marathon) set aside: this replay does not track a marathon board"
   # Replay rows: counterpart in live, or REPLAY-ONLY; a minted name is MINTED.
   while IFS='|' read -r rid game cat outcome fin s e att; do
     u=$(unknown "$game")
@@ -192,7 +217,7 @@ rep=$work/rep
   while IFS='|' read -r lid game cat outcome fin s e att; do
     n=$(q "$db" "SELECT COUNT(*) FROM runs WHERE $(match "$game" "$cat" "$att" "$fin" "$s")")
     [ "$n" = 0 ] && echo "LIVE-ONLY   id $lid $game [$cat] $outcome $((fin/1000))s $(date -u -d @$((s/1000)) +%H:%M:%S)$(unknown "$game")"
-  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms, COALESCE(r.ls_attempt,'') FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $rows ORDER BY r.started_at_ms")
+  done < <(q "$live" "SELECT r.id, r.game, r.category, r.outcome, COALESCE(r.final_time_ms,0), r.started_at_ms, r.ended_at_ms, COALESCE(r.ls_attempt,'') FROM runs r JOIN sessions ss ON r.session_id=ss.id WHERE $walked ORDER BY r.started_at_ms")
   true # a loop ends on a failed test when its last row matched; not an error
 } > "$rep"
 lonly=$(grep -c '^LIVE-ONLY ' "$rep" || true)
@@ -209,7 +234,7 @@ minted=$(grep -c '^MINTED ' "$rep" || true)
 nnames=$(wc -l < "$work/names")
 names=$(awk 'NR>1{printf ", "} {printf "%s", $0}' "$work/names")
 score=$((lonly - unnamed + ronly + nnames))
-summary="self-audit $id: LIVE-ONLY $lonly (UNNAMED $unnamed)  REPLAY-ONLY $ronly  MINTED $minted  against $against${names:+  names to vouch for or fix ($nnames): $names}"
+summary="self-audit $id: LIVE-ONLY $lonly (UNNAMED $unnamed)  REPLAY-ONLY $ronly  MINTED $minted${marathon:+  MARATHON $nmarathon}  against $against${names:+  names to vouch for or fix ($nnames): $names}"
 echo "$summary" >> "$rep"
 mapfile -t lines < "$rep"
 say "${lines[@]}"
