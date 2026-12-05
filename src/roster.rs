@@ -877,7 +877,12 @@ fn header_fits(read: &str, game: &str) -> bool {
             return false;
         }
     }
-    if gs.contains(&rs) || rs.contains(&gs) {
+    // A piece of the name needs five letters, as in `known::PIECE_MIN`:
+    // four fit somewhere in half the pool. On 2026-12-04 a marathon board's
+    // header read "Lema", "vite" and "in tS" on three passes, which sit
+    // inside marbLEMAdness, unINVITEd and flINTStones, and the page's panel
+    // said Marble Madness for 71 minutes of Kirby's Adventure.
+    if (rs.chars().count() >= 5 && gs.contains(&rs)) || rs.contains(&gs) {
         return true;
     }
     if edit_distance(&rs, &gs) * 3 <= rs.chars().count().max(gs.chars().count()) {
@@ -1566,6 +1571,11 @@ mod tests {
         assert_eq!(name("Putt").as_deref(), Some("Mini Putt"));
         assert_eq!(name("Mint Putt").as_deref(), Some("Mini Putt"));
         assert_eq!(name("vited").as_deref(), Some("Uninvited"));
+        // Four letters from the middle of a name are anybody's: what a
+        // marathon board's header read on 2026-12-04.
+        assert_eq!(name("Lema"), None);
+        assert_eq!(name("vite"), None);
+        assert_eq!(name("in tS"), None);
         assert_eq!(name("Megs Man").as_deref(), Some("Mega Man 6"));
         assert_eq!(
             name("ible Dragon Il").as_deref(),
