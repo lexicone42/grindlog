@@ -109,7 +109,9 @@ q() { sqlite3 -cmd '.timeout 10000' "$1" "$2"; }
 # live bot appends while this runs, and what it appends is not ours to
 # count). What the import owns is what import-arcathlon.sh says it owns: the
 # source = 'vod' sessions of this VOD that hold no run of another category,
-# and their runs.
+# and their runs. attempt_number is left out on purpose: the import
+# renumbers every game it lands, other marathons' rows of it included, and
+# checks that numbering itself (it exits non-zero when it is not 1..n).
 untouched() {
   q "$1" "
     WITH mine AS (

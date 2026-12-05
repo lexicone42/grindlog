@@ -82,6 +82,20 @@ touch). The marathon import is additive and scoped to its own VOD by the
 session's `vod_id`, and it re-counts the day's other categories afterwards
 and stops if any went missing. Rehearse it with `LIVE=<a copy>` first.
 
+Its one write outside its own rows is the attempt numbers. A game's
+`attempt_number` within (game, category) is its ordinal by start time, and
+marathons are not imported in date order: a VOD retried or replayed after a
+newer one has landed. So in the same transaction as the insert, every
+(game, category) the import added a row to or removed one from is numbered
+1..n again by `started_at_ms` (ties by row id), the other marathons' rows of
+those games included; no other game's numbers move, and `ls_attempt` (the
+counter read off the screen) is never touched. The import then says how many
+rows it numbered and how many of its games' rows are out of start order, and
+stops if that is not 0. The first version numbered a new row "rows before it
++ 1" and never moved the rows after it, which left 17 duplicate numbers over
+15 games until a hand renumber on 2026-12-03 (596 rows);
+`tests/marathon_import.rs` imports out of order and holds the numbers.
+
 **And a marathon board is its own answer key**, which is what makes a change
 to it checkable at all. A game he has finished shows his result and one he
 has not reached shows the comparison; in a single frame they are the same
@@ -326,7 +340,9 @@ import*):
 5. A rehearsal on a `.backup` copy of the live database:
    `import-arcathlon.sh` with `LIVE=<copy>`, and a fingerprint of everything
    it must not touch taken before and after (every run not of this VOD's
-   own import, every other session, the splits, the settings). Only a
+   own import, every other session, the splits, the settings; not
+   `attempt_number`, which the import renumbers in the games it lands, see
+   above, and refuses to leave out of start order). Only a
    rehearsal that lands exactly the pass's rows and moves nothing else is
    followed by the import, which is checked the same way.
 6. `--deploy` rebuilds the site once at the end.
