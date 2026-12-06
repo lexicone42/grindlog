@@ -7,7 +7,10 @@
 //!                      when joining a run already in progress)
 //! RUNNING -> IDLE      via Finished  timer legible but frozen for
 //!                                    stall_confirmations readings, at or
-//!                                    above min_final_ms
+//!                                    above min_final_ms, and still so
+//!                                    finish_hold_ms later (zero by then
+//!                                    is a reset, the clock's value the
+//!                                    run going on)
 //!                      via Reset:
 //!                        TooShort    frozen like a finish, but below
 //!                                    min_final_ms (a stall, a pause, the
@@ -102,6 +105,20 @@ pub struct TrackerConfig {
     /// within stall_tolerance_ms) is the reset screen, not a timer value.
     /// 0 disables.
     pub prestart_offset_ms: i64,
+    /// How long a timer frozen at or above `min_final_ms` is watched before
+    /// it is called a finish. The freeze alone is not one: a run abandoned
+    /// mid-way stops for three seconds and goes to 0.00 (Gargoyle's Quest II
+    /// on 2026-11-06, "finished 20:30.87" in split 3 of 7, filed as his
+    /// best), and a video that hangs for five seconds comes back with the
+    /// timer where the clock says it should be (the same game the day
+    /// before: a finish at 1:17:38 and the last 24 seconds as a second
+    /// row). Over 821 finishes on record the timer of a real one stood for
+    /// nine seconds or more before the reset; of the 22 that stood under
+    /// ten, every one was gone within 4.5. So the verdict waits this long
+    /// past `stall_confirmations`: zero in that time is a reset at the
+    /// frozen value, the clock's own value is the run going on, and
+    /// anything else is the finish it looked like. 0 calls it at once.
+    pub finish_hold_ms: i64,
 }
 
 impl Default for TrackerConfig {
@@ -122,6 +139,7 @@ impl Default for TrackerConfig {
             smoothing_window: 5,
             min_final_ms: 60_000,
             prestart_offset_ms: 5_000,
+            finish_hold_ms: 4_000,
         }
     }
 }
@@ -233,6 +251,9 @@ struct Run {
     /// until the next reading goes DOWN; when it does, this is where the run
     /// really died, not the 5.00.
     before_offset_ms: Option<i64>,
+    /// A freeze that looks like a finish, being watched: when the freeze
+    /// was confirmed and the value it stands at (`finish_hold_ms`).
+    stopped: Option<(i64, i64)>,
     /// Set once the timer has been seen to pass an hour on a pane that
     /// shows no hours digit (see [`Run::hour_carried`]).
     hour_carry: bool,
@@ -328,6 +349,7 @@ impl Run {
             joined_at: t,
             before_offset_ms: None,
             hour_carry: false,
+            stopped: None,
         }
     }
 
@@ -484,6 +506,12 @@ impl Tracker {
         let cfg = &self.cfg;
         let v = match obs {
             Obs::Illegible => {
+                if let Some((at, final_ms)) = run.stopped {
+                    if t - at >= cfg.finish_hold_ms {
+                        events.push(Event::Finished { final_ms });
+                        return Phase::Idle { chain: Vec::new() };
+                    }
+                }
                 run.illegible += 1;
                 if run.illegible >= cfg.illegible_reset_count {
                     events.push(Event::Reset {
@@ -567,9 +595,12 @@ impl Tracker {
                         reason: ResetReason::TooShort,
                     });
                 } else {
-                    events.push(Event::Finished {
-                        final_ms: run.streak_value,
-                    });
+                    // Watched, not called: see `finish_hold_ms`.
+                    let (at, final_ms) = *run.stopped.get_or_insert((t, run.streak_value));
+                    if t - at < cfg.finish_hold_ms {
+                        return Phase::Running(run);
+                    }
+                    events.push(Event::Finished { final_ms });
                 }
                 return Phase::Idle { chain: Vec::new() };
             }
@@ -586,6 +617,7 @@ impl Tracker {
             run.zeroish = 0;
             run.suspects.clear();
             run.truncated_streak = 0;
+            run.stopped = None;
             run.smoother.push(t, v);
             return Phase::Running(run);
         }
@@ -614,6 +646,12 @@ impl Tracker {
         //    readings in a row agree with EACH OTHER, our baseline is what's
         //    wrong (missed a reset-and-restart, timer edit, long dropout):
         //    close out the old run and re-sync onto the new one.
+        if let Some((at, final_ms)) = run.stopped {
+            if t - at >= cfg.finish_hold_ms {
+                events.push(Event::Finished { final_ms });
+                return Phase::Idle { chain: Vec::new() };
+            }
+        }
         run.zeroish = 0;
         // A reading one confusable glyph away from the expected value (a red
         // "7:22" reading as "1:22" for frames on end) is OCR, not a desync;
@@ -800,8 +838,13 @@ mod tests {
         }
     }
 
+    /// The defaults with the finish called at once, as these tests were
+    /// written; the watch has its own tests at the end.
     fn cfg() -> TrackerConfig {
-        TrackerConfig::default()
+        TrackerConfig {
+            finish_hold_ms: 0,
+            ..TrackerConfig::default()
+        }
     }
 
     #[test]
@@ -1723,5 +1766,72 @@ mod tests {
             ),
             "{ev:?}"
         );
+    }
+
+    fn held() -> TrackerConfig {
+        TrackerConfig::default()
+    }
+
+    /// A finish is the timer standing still for the stall and the watch
+    /// after it, and it is filed at the value it stood at.
+    #[test]
+    fn a_frozen_timer_is_a_finish_once_the_watch_runs_out() {
+        let mut s = Sim::new(held());
+        s.start_run(700_000);
+        for _ in 0..8 {
+            assert_eq!(s.time(700_000), vec![], "still watched");
+        }
+        assert_eq!(s.time(700_000), vec![Event::Finished { final_ms: 700_000 }]);
+    }
+
+    /// Gargoyle's Quest II, 2026-11-06: the timer stopped at 20:30.87 in
+    /// split 3 of 7 for three seconds and went to 0.00. A reset where it
+    /// stopped, not a finish.
+    #[test]
+    fn a_run_abandoned_at_a_stop_is_a_reset_where_it_stopped() {
+        let mut s = Sim::new(held());
+        s.start_run(1_230_000);
+        for _ in 0..6 {
+            assert_eq!(s.time(1_230_000), vec![]);
+        }
+        assert_eq!(s.time(0), vec![]);
+        assert_eq!(
+            s.time(0),
+            vec![Event::Reset {
+                last_ms: 1_230_000,
+                reason: ResetReason::Zeroed
+            }]
+        );
+    }
+
+    /// The same game the day before: the video hung for five seconds at
+    /// 1:17:38 and came back with the timer where the clock put it. One
+    /// run, finished where it really finished.
+    #[test]
+    fn a_video_that_hangs_and_comes_back_is_the_run_going_on() {
+        let mut s = Sim::new(held());
+        s.start_run(700_000);
+        for _ in 0..7 {
+            assert_eq!(s.time(700_000), vec![]);
+        }
+        s.advance_quietly(708_000, 730_000);
+        for _ in 0..8 {
+            assert_eq!(s.time(730_000), vec![]);
+        }
+        assert_eq!(s.time(730_000), vec![Event::Finished { final_ms: 730_000 }]);
+    }
+
+    /// A finish with the pane gone before the watch ran out (a scene switch
+    /// straight after the run) is still the finish.
+    #[test]
+    fn a_finish_is_kept_when_the_timer_goes_dark_under_the_watch() {
+        let mut s = Sim::new(held());
+        s.start_run(700_000);
+        for _ in 0..6 {
+            assert_eq!(s.time(700_000), vec![]);
+        }
+        assert_eq!(s.illegible(), vec![]);
+        assert_eq!(s.illegible(), vec![]);
+        assert_eq!(s.illegible(), vec![Event::Finished { final_ms: 700_000 }]);
     }
 }

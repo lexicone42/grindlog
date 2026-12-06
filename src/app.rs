@@ -6194,9 +6194,15 @@ fn freeze_confirmed(words: &[ocr::Word], timer: R, last_ms: i64) -> Frozen {
     if rows.iter().any(|&ms| (ms - last_ms).abs() <= 150) {
         return Frozen::Finished(last_ms);
     }
-    // The pane's own reading of the timer, where a row agrees with it.
-    let whole = times(true)
-        .find(|&t| (t - last_ms).abs() > 150 && rows.iter().any(|&r| (r - t).abs() <= 300));
+    // The pane's own reading of the timer, where a row agrees with it and
+    // it is not far UNDER the frozen value: lost digits only ever read low,
+    // so the truth is the frozen value or more (a second of slack is a
+    // misread hundredth, five seconds the bound).
+    let whole = times(true).find(|&t| {
+        (t - last_ms).abs() > 150
+            && t + 5_000 >= last_ms
+            && rows.iter().any(|&r| (r - t).abs() <= 300)
+    });
     match (whole, !rows.is_empty()) {
         (Some(ms), _) => Frozen::Finished(ms),
         (None, true) => Frozen::Paused,
@@ -8709,6 +8715,12 @@ mod tests {
             Frozen::Unreadable
         );
         assert_eq!(freeze_confirmed(&[], crop, 78_440), Frozen::Unreadable);
+        // A timer whose digits dropped can only have read LOW: a pane
+        // reading far under the frozen value corrects nothing. Mini Putt on
+        // 2026-10-30 in the self-audit, frozen at 1:36.2 with the pane read
+        // "0:00.0" twice over: "finished in 0:00.0, the best recorded".
+        let zero = [w(20, 40, "0:00.0"), w(120, 110, "0:00.00")];
+        assert_eq!(freeze_confirmed(&zero, crop, 96_200), Frozen::Paused);
     }
 
     /// A LiveSplit number belongs to the counter it was read off: a run that
