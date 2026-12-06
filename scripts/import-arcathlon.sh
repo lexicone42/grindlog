@@ -25,7 +25,10 @@
 # What lands: one session (source "vod", tagged with the event, carrying the
 # VOD id so every run can be linked to its moment) and one run per completed
 # board row, each filed under the game the board named it and category
-# "Arcathlon". Nothing else in the database is read or written.
+# "Arcathlon". Then every (game, category) it inserted or removed is
+# renumbered 1..n by start time, other VODs' rows of those games included,
+# because marathons are not imported in date order. Nothing else in the
+# database is written: no other game's numbers, no ls_attempt, no other row.
 #
 # Runs inside one transaction per VOD, so the live bot can keep the database
 # open. Re-running is safe and idempotent. `LIVE=copy.db` targets another
@@ -100,7 +103,7 @@ for id in "${ids[@]}"; do
   # with 57 runs gone. So this owns only the sessions of the VOD that hold
   # no run of another category — the ones it wrote itself, and the empty
   # ones a half-finished import left.
-  q "$LIVE" "
+  renumbered=$(q "$LIVE" "
     ATTACH DATABASE '$abs' AS src;
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE mine AS
@@ -118,6 +121,13 @@ for id in "${ids[@]}"; do
          AND s.source = 'vod'
          AND NOT EXISTS (SELECT 1 FROM runs r
                           WHERE r.session_id = s.id AND r.category <> 'Arcathlon');
+    -- The (game, category) pairs whose numbering this import changes: the
+    -- ones it is about to insert, and the ones an earlier import of this VOD
+    -- left and it is about to delete (a game a new pass names differently
+    -- leaves a hole in the old name's numbering otherwise).
+    CREATE TEMP TABLE touched AS
+      SELECT DISTINCT game, category FROM runs WHERE session_id IN (SELECT id FROM mine)
+      UNION SELECT DISTINCT game, category FROM src.runs WHERE category = 'Arcathlon';
     DELETE FROM splits WHERE run_id IN
       (SELECT id FROM runs WHERE session_id IN (SELECT id FROM mine));
     DELETE FROM runs WHERE session_id IN (SELECT id FROM mine);
@@ -131,22 +141,52 @@ for id in "${ids[@]}"; do
     -- The session just written, held aside: the VOD's other sessions carry
     -- the same vod_id, and last_insert_rowid() moves with every run below.
     CREATE TEMP TABLE target AS SELECT last_insert_rowid() AS id;
+    -- attempt_number 0 is a placeholder: the renumber below gives every row
+    -- its number, these included, before the transaction commits.
     INSERT INTO runs (game, category, attempt_number, started_at_ms, ended_at_ms, outcome,
                       reset_reason, final_time_ms, last_timer_ms, session_id, ls_attempt)
-      SELECT r.game, r.category,
-             (SELECT COUNT(*) FROM runs x WHERE x.game = r.game AND x.category = r.category
-                AND x.started_at_ms <= r.started_at_ms) + 1,
+      SELECT r.game, r.category, 0,
              r.started_at_ms, r.ended_at_ms, r.outcome, r.reset_reason, r.final_time_ms,
              r.last_timer_ms, (SELECT id FROM target), r.ls_attempt
       FROM src.runs r WHERE r.category = 'Arcathlon' ORDER BY r.started_at_ms;
     DROP TABLE target;
+    -- Renumber every (game, category) this import touched, 1..n by start
+    -- time, and nothing else (ls_attempt, LiveSplit's own counter, is read
+    -- off the screen and is never ours to change). The first version
+    -- numbered a new row 'rows before it + 1' and never moved the rows after
+    -- it, and marathons are imported out of date order (a VOD replayed or
+    -- retried after a newer one landed), so one game ended up with two rows
+    -- of the same number: 17 duplicates over 15 games, put right by hand
+    -- on 2026-12-03 (596 rows renumbered).
+    CREATE TEMP TABLE rk AS
+      SELECT id, row_number() OVER (PARTITION BY game, category
+                                    ORDER BY started_at_ms, id) AS n
+        FROM runs WHERE (game, category) IN (SELECT game, category FROM touched);
+    UPDATE runs SET attempt_number = rk.n FROM rk
+     WHERE rk.id = runs.id AND runs.attempt_number <> rk.n;
+    SELECT changes();
+    DROP TABLE rk;
+    DROP TABLE touched;
     COMMIT;
-    DETACH DATABASE src;"
+    DETACH DATABASE src;")
+
+  # Every game this VOD holds now numbered 1..n, as one more count to read
+  # beside the others; the renumber above makes it so, and this says it.
+  bad=$(q "$LIVE" "
+    SELECT COUNT(*) FROM (
+      SELECT attempt_number,
+             row_number() OVER (PARTITION BY game, category ORDER BY started_at_ms, id) AS n
+        FROM runs WHERE (game, category) IN
+          (SELECT r.game, r.category FROM runs r JOIN sessions s ON r.session_id = s.id
+            WHERE s.vod_id = '$id' AND r.category = 'Arcathlon'))
+     WHERE attempt_number <> n")
 
   now=$(q "$LIVE" "SELECT COUNT(*) FROM runs r JOIN sessions s ON r.session_id = s.id WHERE s.vod_id = '$id'")
   still=$(q "$LIVE" "SELECT COUNT(*) FROM runs WHERE date(started_at_ms/1000,'unixepoch','localtime') = '$day' AND category != 'Arcathlon'")
   echo "  imported: $now run(s) from this VOD; $still of another category that day (was $other)"
+  echo "  attempt numbers: $renumbered row(s) numbered (this VOD's, and any after them moved up); $bad out of start order in this VOD's games"
   [ "$still" = "$other" ] || { echo "!!! that day lost runs of another category — investigate before importing more" >&2; exit 1; }
+  [ "$bad" = 0 ] || { echo "!!! $bad row(s) of this VOD's games are not numbered 1..n by start time" >&2; exit 1; }
 done
 
 echo "games now in the database: $(q "$LIVE" "SELECT COUNT(DISTINCT game) FROM runs WHERE category = 'Arcathlon'") across $(q "$LIVE" "SELECT COUNT(*) FROM runs WHERE category = 'Arcathlon'") run(s)"
