@@ -11,7 +11,8 @@
 # span of his own counter that day), the sessions and their capture health,
 # the glyph reader's read/declined totals from the session-close lines in
 # logs/live.log (a session the supervisor SIGTERMs, as a rollout does, closes
-# without one), VOD imports that landed that day (logs/import-when-done*.log,
+# without one), the rows scripts/suspects.sh flags for the day, VOD imports
+# that landed that day (logs/import-when-done*.log,
 # else the mtime of backfill-db/imported.txt) and the day's healthcheck
 # alerts (logs/health.log). Printed to stdout and, when NG_ALERT_URL or
 # NG_ALERT_MAIL is set, delivered through scripts/notify.sh. Reads the
@@ -245,6 +246,17 @@ else
   say "imports: none"
 fi
 
+# --- rows with the shape of a known recording defect (scripts/suspects.sh).
+sus=$(NG_DB="$DB" ./scripts/suspects.sh --day "$day" 2>/dev/null | grep '^SUSPECT ' || true)
+if [ -n "$sus" ]; then
+  suspects=$(grep -c . <<< "$sus")
+  say "suspects: $suspects row(s) to look at (scripts/suspects.sh)"
+  while IFS= read -r l; do say "  ${l#SUSPECT }"; done <<< "$sus"
+else
+  suspects=0
+  say "suspects: none"
+fi
+
 # --- healthcheck alerts of the day.
 if [ -f logs/health.log ]; then
   alerts=$(grep -aE "^${day}T[0-9:]*[-+][0-9:]* (ALERT|CLEAR) " logs/health.log | awk '{printf "  %s %s %s", substr($1, 12, 5), $2, $3; for (i = 4; i <= NF; i++) printf " %s", $i; print ""}')
@@ -268,6 +280,7 @@ if [ -n "${NG_ALERT_URL:-}${NG_ALERT_MAIL:-}" ]; then
   elif [ "$attempts" -eq 0 ] && [ "$other_rows" -gt 0 ]; then
     subject="grindlog $day: $other_rows row(s) of other games, $other_fin finished"
   fi
+  [ "$suspects" -gt 0 ] && subject+="; $suspects suspect row(s)"
   printf '%s\n' "$text" | ./scripts/notify.sh "$subject"
 fi
 exit 0
