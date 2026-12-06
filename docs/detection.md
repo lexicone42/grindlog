@@ -19,7 +19,12 @@ that did not parse → parsed to ms → state machine:
   readings (also fires when joining mid-run; start time is back-dated by the
   timer value).
 - **RUNNING → FINISHED**: legible but frozen value for 5 consecutive
-  readings; the frozen value is the final time. A value frozen below
+  readings and for `finish_hold_ms` (four seconds) after them. A timer that
+  goes to zero inside that watch was abandoned where it stopped (a reset at
+  the frozen value, not a finish: a real finish stands nine seconds or more
+  before he resets it), and one that comes back where the clock puts it was
+  a video that hung, the same run going on. Otherwise
+  the frozen value is the final time. A value frozen below
   `min_final_ms` (11:00 in the live config: nobody finishes NG Any% faster)
   is logged as a reset with reason `tooshort`, so a stream stall or a pause
   mid-run never becomes a PB.

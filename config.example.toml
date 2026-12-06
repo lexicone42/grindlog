@@ -120,6 +120,9 @@ crop_h = 90
 # advance_slack_ms = 2000       #   count as advancing, and by the wall-clock
                                 #   elapsed time give or take this slack
 # stall_confirmations = 5       # frozen readings to declare FINISHED
+# finish_hold_ms = 4000         # and how long the frozen timer is watched after
+                                #   them: zero in that time is a reset, the
+                                #   clock's own value the run going on
 # stall_tolerance_ms = 150
 # reset_epsilon_ms = 1500       # readings below this count as "at zero"
 # reset_confirmations = 2       # zero readings to declare RESET
