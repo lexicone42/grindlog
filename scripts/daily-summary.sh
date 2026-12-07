@@ -252,6 +252,13 @@ fi
 # them (no network, no curl) costs that rule only.
 ./scripts/fetch-pbs.sh --max-age 7 >/dev/null 2>&1 || true
 sus=$(NG_DB="$DB" ./scripts/suspects.sh --day "$day" 2>/dev/null | grep '^SUSPECT ' || true)
+# A best is posted after the day it was made, so on the day the file is
+# refreshed the two rules that read it look back over thirty days.
+pbfile=${NG_PB_FILE:-bench/personal-bests.tsv}
+if [ -f "$pbfile" ] && [ "$(date -r "$pbfile" +%F)" = "$day" ]; then
+  late=$(NG_DB="$DB" ./scripts/suspects.sh --days 30 2>/dev/null | grep -E '^SUSPECT (pb|posted) ' | grep -vxF -e "$sus" || true)
+  [ -n "$late" ] && sus=$(printf '%s\n%s' "$sus" "$late" | grep .)
+fi
 if [ -n "$sus" ]; then
   suspects=$(grep -c . <<< "$sus")
   say "suspects: $suspects row(s) to look at (scripts/suspects.sh)"
