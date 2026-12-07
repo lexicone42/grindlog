@@ -52,6 +52,9 @@
 #            the nearest row when one is within 1%: his Flintstones
 #            best of 2026-10-21, 17:37.38, is in the database as a reset at
 #            17:37.91. Dated the day before the posted date.
+#            A best the leaderboard does not take from his timer (a sum of
+#            in-game times) is listed in assets/pb-not-timer.tsv and left
+#            out (NG_PB_SKIP names another list).
 #
 # A suspect is a row to look at, not a wrong row: a real reset at 9:55
 # followed by a quick restart is a "rollover" by this rule. Board-tracked
@@ -126,10 +129,12 @@ fi
 
 # The same file the other way round, for rule `posted`: every posted best,
 # of a game the database has a row of, under its spelling.
+SKIP=${NG_PB_SKIP:-assets/pb-not-timer.tsv}
+[ -r "$SKIP" ] || SKIP=
 posted_rows="SELECT NULL, NULL, NULL, NULL, NULL WHERE 0"
 if [ -r "$PB" ]; then
   listed=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "SELECT DISTINCT game FROM runs" 2>/dev/null \
-    | awk -F'\t' -v q="'" '
+    | awk -F'\t' -v q="'" -v skipfile="$SKIP" '
         function norm(s) {
           s = tolower(s); gsub(/\((nes|famicom|fc|fds)\)/, " ", s); gsub(/[^a-z0-9]+/, " ", s)
           s = " " s " "; gsub(/ (the|a|and|n) /, " ", s); gsub(/ (the|a|and|n) /, " ", s)
@@ -140,11 +145,17 @@ if [ -r "$PB" ]; then
           return (h ? h ":" sprintf("%02d", m) : m) ":" sprintf("%02d", int(sec % 60))
         }
         function lit(s) { gsub(q, q q, s); return q s q }
+        BEGIN {
+          while (skipfile != "" && (getline line < skipfile) > 0) {
+            if (line ~ /^#/ || split(line, f, "\t") < 2) continue
+            skip[norm(f[1]) SUBSEP norm(f[2])] = 1
+          }
+        }
         NR == FNR { name[norm($0)] = $0; next }
         /^#/ || $3 + 0 <= 0 || $4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { next }
         {
           g = norm($1)
-          if (!(g in name)) next
+          if (!(g in name) || (g SUBSEP norm($2)) in skip) next
           printf "%sSELECT %s, %d, %s, %s, %s", (n++ ? " UNION ALL " : ""), lit(name[g]),
                  $3 * 1000, lit($4), lit($2), lit(clock($3))
         }' - "$PB")

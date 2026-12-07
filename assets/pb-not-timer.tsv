@@ -1,0 +1,5 @@
+# Posted bests that are not his timer's reading: game, category, why. Tab
+# separated, names as speedrun.com spells them. scripts/suspects.sh leaves
+# these out of rule `posted`, which looks for a recorded finish equal to a
+# posted time and would report one of these on every look.
+Excitebike (NES)	Selection A	the leaderboard takes the sum of six in-game track times (6:33.31 on 2026-10-20, when his timer stopped at 8:24.14)

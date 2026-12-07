@@ -66,6 +66,7 @@ Monster Party\tAny%\t1078\t2001-09-10\t28\t\n\
 Monster Party\t100%\t1500\t2000-03-01\t3\t\n\
 The Flintstones: The Surprise at Dinosaur Peak!\tAny% No Manipulation\t1057.38\t1999-10-22\t28\t\n\
 Uninvited\tAny%\t658\t2001-09-10\t3\t\n\
+Uninvited\tGame Time\t300\t2001-09-10\t1\t\n\
 Zelda II: The Adventure of Link\t100%\t4672\t2001-09-10\t56\t\n";
 
 #[test]
@@ -80,6 +81,10 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
     let db = dir.join("runs.db");
     let bests = dir.join("personal-bests.tsv");
     std::fs::write(&bests, BESTS).unwrap();
+    // A posted best the timer does not measure (a sum of in-game times) is
+    // listed as such and is not looked for.
+    let skip = dir.join("pb-not-timer.tsv");
+    std::fs::write(&skip, "# why\nUninvited (NES)\tGame time\tin-game time\n").unwrap();
     let made = Command::new("sqlite3").arg(&db).arg(DB).output().unwrap();
     assert!(
         made.status.success(),
@@ -92,6 +97,7 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         .arg("--all")
         .env("NG_DB", &db)
         .env("NG_PB_FILE", &bests)
+        .env("NG_PB_SKIP", &skip)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -167,6 +173,7 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         .args(["--day", "1999-01-01"])
         .env("NG_DB", &db)
         .env("NG_PB_FILE", &bests)
+        .env("NG_PB_SKIP", &skip)
         .output()
         .unwrap();
     assert_eq!(
