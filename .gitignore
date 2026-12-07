@@ -10,6 +10,8 @@
 # The race tracker's checkpoint beside a database (app.rs, MarathonKeep)
 *.marathon.json
 *.marathon.json.tmp
+# The runner's posted personal bests (scripts/fetch-pbs.sh)
+/bench/
 *.jsonl
 /logs/
 /backfill-logs/
