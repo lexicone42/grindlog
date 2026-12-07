@@ -254,6 +254,9 @@ struct Run {
     /// A freeze that looks like a finish, being watched: when the freeze
     /// was confirmed and the value it stands at (`finish_hold_ms`).
     stopped: Option<(i64, i64)>,
+    /// Readings in a row that stand still a fraction under the last
+    /// accepted one (step 2b of `observe_running`).
+    under: usize,
     /// Set once the timer has been seen to pass an hour on a pane that
     /// shows no hours digit (see [`Run::hour_carried`]).
     hour_carry: bool,
@@ -327,6 +330,15 @@ const PREFIXED_MAX_MS: i64 = 180_000;
 /// not hold a real new run off for ever.
 const IMPOSSIBLE_RESTART_MAX_MS: i64 = 180_000;
 
+/// How far under the last accepted reading a timer may stand and be taken
+/// for stopped at the true value: a misread of the tenths or the last
+/// second, not another time.
+const UNDER_MAX_MS: i64 = 2_000;
+
+/// Under this, what a stopped timer gives way to is the reset screen (zero,
+/// or the negative offset the splits start at, read without its sign).
+const RESET_SCREEN_MAX_MS: i64 = 10_000;
+
 impl Run {
     fn seed(t: i64, v: i64, cfg: &TrackerConfig) -> Self {
         let mut smoother = Smoother::new(cfg.smoothing_window);
@@ -350,6 +362,7 @@ impl Run {
             before_offset_ms: None,
             hour_carry: false,
             stopped: None,
+            under: 0,
         }
     }
 
@@ -618,9 +631,47 @@ impl Tracker {
             run.suspects.clear();
             run.truncated_streak = 0;
             run.stopped = None;
+            run.under = 0;
             run.smoother.push(t, v);
             return Phase::Running(run);
         }
+
+        // 2b. Standing still a fraction UNDER the last accepted reading. That
+        //     reading was a misread of its last digits, and the timer has
+        //     stopped at the true value: neither the same as the baseline
+        //     (step 1) nor at or past it (step 2), so until this it was a
+        //     misread for as long as it stood, and the run went on to be
+        //     closed as a reset when the pane changed. His Flintstones best
+        //     of 2026-10-21: "17:37.91" read one frame before the timer
+        //     stopped at 17:37.69, where it stood for 143 seconds. Enough
+        //     of them and the value is the baseline, and the stall counts
+        //     from where it began.
+        //
+        //     The same for a timer that stopped while it could not be read
+        //     and is legible again standing short of the clock: at or past
+        //     the baseline, so not under it, and too far behind the clock
+        //     for step 2. New Ghostbusters II, 2026-10-28: unread from
+        //     25:50.87, read again twenty seconds later at 25:52.81, where
+        //     it had stopped and stood for four minutes. His best, filed as
+        //     a reset at 25:50.
+        let below = run.last_good_ms - v;
+        let under = below > cfg.stall_tolerance_ms && below <= UNDER_MAX_MS;
+        let short = below <= cfg.stall_tolerance_ms && expected - v > cfg.max_jump_ms;
+        if (under || short)
+            && v >= cfg.reset_epsilon_ms
+            && (v - last_raw).abs() <= cfg.stall_tolerance_ms
+        {
+            run.under += 1;
+            if run.under >= cfg.stall_confirmations {
+                run.last_good_ms = v;
+                run.streak_value = v;
+                run.streak_repeats = run.under;
+                run.under = 0;
+                run.suspects.clear();
+            }
+            return Phase::Running(run);
+        }
+        run.under = 0;
 
         // 3. Timer back at ~zero: the runner reset. LiveSplit's pre-start
         //    offset ("-5.00", read as a bare 5.00) counts too when the run
@@ -629,7 +680,18 @@ impl Tracker {
             && (v - cfg.prestart_offset_ms).abs() <= cfg.stall_tolerance_ms
             && (v - last_raw).abs() <= cfg.stall_tolerance_ms
             && run.last_good_ms > cfg.prestart_offset_ms + 5_000;
-        if v < cfg.reset_epsilon_ms || prestart {
+        // A stopped timer under watch that gives way to a few seconds is the
+        // reset screen whatever offset the splits start at: LiveSplit
+        // stands at "-2.34" for one game and "-1.30" for another, neither
+        // zero nor the configured offset, and the watch ran out on them as
+        // on a misread (Monster Party 2026-10-28, stopped at 16:23.25 in
+        // its last round for three seconds, filed as a finish). Not the
+        // stopped value read with its leading digits lost, which is small
+        // too.
+        let gave_way = run
+            .stopped
+            .is_some_and(|(_, at)| v < RESET_SCREEN_MAX_MS && !truncated_read(at, v));
+        if v < cfg.reset_epsilon_ms || prestart || gave_way {
             run.zeroish += 1;
             run.suspects.clear();
             if run.zeroish >= cfg.reset_confirmations {
@@ -1802,6 +1864,91 @@ mod tests {
                 reason: ResetReason::Zeroed
             }]
         );
+    }
+
+    /// Monster Party, 2026-10-28: stopped at 16:23.25 in the last round for
+    /// three seconds, then the reset screen, which for these splits stands
+    /// at "-2.34". Not zero, not the configured offset, and not a finish.
+    #[test]
+    fn a_stop_that_gives_way_to_the_start_offset_is_a_reset() {
+        let mut s = Sim::new(held());
+        s.start_run(983_000);
+        for _ in 0..6 {
+            assert_eq!(s.time(983_000), vec![]);
+        }
+        assert_eq!(s.time(2_340), vec![]);
+        assert_eq!(
+            s.time(2_340),
+            vec![Event::Reset {
+                last_ms: 983_000,
+                reason: ResetReason::Zeroed
+            }]
+        );
+        // The stopped value with its minutes lost is not that screen.
+        let mut s = Sim::new(held());
+        s.start_run(983_000);
+        for _ in 0..6 {
+            assert_eq!(s.time(983_000), vec![]);
+        }
+        assert_eq!(s.time(3_000), vec![]);
+        assert_eq!(s.time(3_000), vec![]);
+        assert_eq!(s.time(983_000), vec![Event::Finished { final_ms: 983_000 }]);
+    }
+
+    /// His Flintstones best, 2026-10-21: the reader gave "17:37.91" one
+    /// frame before the timer stopped at 17:37.69, and the stopped value,
+    /// under the last one accepted, was a misread for the 143 seconds it
+    /// stood. The run was filed as a reset.
+    #[test]
+    fn a_timer_stopped_a_fraction_under_a_misread_is_a_finish() {
+        let mut s = Sim::new(held());
+        s.start_run(1_056_000);
+        assert_eq!(s.time(1_057_910), vec![], "the misread, accepted");
+        assert_eq!(s.time(1_057_570), vec![]);
+        let mut events = Vec::new();
+        for _ in 0..12 {
+            events.extend(s.time(1_057_690));
+        }
+        assert_eq!(
+            events,
+            vec![Event::Finished {
+                final_ms: 1_057_690
+            }]
+        );
+    }
+
+    /// New Ghostbusters II, 2026-10-28: the timer could not be read for
+    /// twenty seconds around the finish and was legible again stopped at
+    /// 25:52.81, two seconds past the last reading and well short of the
+    /// clock.
+    #[test]
+    fn a_timer_found_stopped_after_a_gap_is_a_finish() {
+        let mut s = Sim::new(held());
+        s.start_run(1_550_000);
+        for _ in 0..20 {
+            assert_eq!(s.illegible(), vec![]);
+        }
+        let mut events = Vec::new();
+        for _ in 0..12 {
+            events.extend(s.time(1_552_810));
+        }
+        assert_eq!(
+            events,
+            vec![Event::Finished {
+                final_ms: 1_552_810
+            }]
+        );
+    }
+
+    /// A running timer read low for a frame or two is still a misread.
+    #[test]
+    fn a_low_reading_or_two_on_a_running_timer_changes_nothing() {
+        let mut s = Sim::new(held());
+        s.start_run(700_000);
+        assert_eq!(s.time(700_300), vec![]);
+        assert_eq!(s.time(700_300), vec![]);
+        s.advance_quietly(703_000, 720_000);
+        assert_eq!(s.tr.phase_name(), "RUNNING");
     }
 
     /// The same game the day before: the video hung for five seconds at

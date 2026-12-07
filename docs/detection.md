@@ -22,9 +22,16 @@ that did not parse → parsed to ms → state machine:
   readings and for `finish_hold_ms` (four seconds) after them. A timer that
   goes to zero inside that watch was abandoned where it stopped (a reset at
   the frozen value, not a finish: a real finish stands nine seconds or more
-  before he resets it), and one that comes back where the clock puts it was
+  before he resets it), and so was one that gives way to any reading under
+  ten seconds: the reset screen stands at the offset the splits start at
+  ("-2.34" for Monster Party, read without its sign), not at zero. One
+  that comes back where the clock puts it was
   a video that hung, the same run going on. Otherwise
-  the frozen value is the final time. A value frozen below
+  the frozen value is the final time. The stall counts too when the timer
+  stands up to two seconds UNDER the last reading accepted: that reading
+  was a misread of its last digits ("17:37.91" one frame before a stop at
+  17:37.69), and until this the stopped value was a misread for as long
+  as it stood and his best went down as a reset. A value frozen below
   `min_final_ms` (11:00 in the live config: nobody finishes NG Any% faster)
   is logged as a reset with reason `tooshort`, so a stream stall or a pause
   mid-run never becomes a PB.
@@ -655,7 +662,11 @@ Three details it must get right, each of which was a bug first:
   short board's final row sits inside it: a time-shaped word under a
   quarter of the crop's height (a row; the timer's own digits are taller
   and read the frozen value by definition) within 150 ms of the timer is a
-  finish. The pane can also correct the timer: the glyph reader's crop can
+  finish, provided no row stands more than a second OVER it: a finished
+  run's time is the largest on its pane, and a row over the value is the
+  comparison of a split not reached, which makes the row at the value a
+  comparison too (The Flintstones, 2026-10-21: stopped at 5:24.50 in split
+  4 of 8, whose comparison was 5:24.6, filed as a finish). The pane can also correct the timer: the glyph reader's crop can
   drift off the digits and read "3:14.54" for a timer at 13:14.54 (Uninvited,
   2026-09-15, after a stretch the reader could not follow), while the pane
   pass reads the same digits whole as the words inside the timer's own
