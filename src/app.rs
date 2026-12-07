@@ -6191,7 +6191,14 @@ fn freeze_confirmed(words: &[ocr::Word], timer: R, last_ms: i64) -> Frozen {
             .filter_map(|w| crate::timeparse::parse_time(&w.text))
     };
     let rows: Vec<i64> = times(false).collect();
-    if rows.iter().any(|&ms| (ms - last_ms).abs() <= 150) {
+    // A finished run's time is the largest on its pane: every row is a
+    // split he has passed, and the sum of best and the record are under
+    // it. A row over the value is the comparison of a split not reached,
+    // and then a row AT the value is a comparison too. The Flintstones,
+    // 2026-10-21: stopped at 5:24.50 in split 4 of 8, whose comparison was
+    // 5:24.6, and filed as a finish 69% under his best.
+    let beyond = |v: i64| rows.iter().any(|&ms| ms > v + 1_000);
+    if !beyond(last_ms) && rows.iter().any(|&ms| (ms - last_ms).abs() <= 150) {
         return Frozen::Finished(last_ms);
     }
     // The pane's own reading of the timer, where a row agrees with it and
@@ -6201,10 +6208,19 @@ fn freeze_confirmed(words: &[ocr::Word], timer: R, last_ms: i64) -> Frozen {
     let whole = times(true).find(|&t| {
         (t - last_ms).abs() > 150
             && t + 5_000 >= last_ms
+            && !beyond(t)
             && rows.iter().any(|&r| (r - t).abs() <= 300)
     });
+    // Rows read and none at the value. With a row over it, or nothing near
+    // it, that is a pause. With every row under it and one at half of it or
+    // more, the value is the largest time on the pane, which is what a
+    // finish looks like when its own row was not read: a best is written
+    // in gold, the reader's worst colour (Uninvited, 2026-10-29: his 10:58
+    // over rows 1:36.0, 3:27.1 and 7:39.6, filed as a pause).
+    let largest = !beyond(last_ms) && rows.iter().any(|&ms| ms * 2 >= last_ms);
     match (whole, !rows.is_empty()) {
         (Some(ms), _) => Frozen::Finished(ms),
+        (None, true) if largest => Frozen::Finished(last_ms),
         (None, true) => Frozen::Paused,
         (None, false) => Frozen::Unreadable,
     }
@@ -8681,6 +8697,28 @@ mod tests {
             w(120, 110, "1:18.44"),
         ];
         assert_eq!(freeze_confirmed(&paused, crop, 78_440), Frozen::Paused);
+        // Stopped where the comparison of the split under way happens to
+        // stand: the rows after it are still to come, so it is no finish.
+        let midway = [
+            w(20, 40, "4:08.8"),
+            w(20, 40, "5:24.6"),
+            w(60, 40, "7:16.8"),
+            w(60, 40, "18:16.8"),
+            w(120, 110, "5:24.50"),
+        ];
+        assert_eq!(freeze_confirmed(&midway, crop, 324_500), Frozen::Paused);
+        // Uninvited, a best: the final row is gold and was not read, and
+        // the timer stands over every row that was.
+        let gold = [
+            w(20, 40, "1:36.0"),
+            w(20, 40, "3:27.1"),
+            w(60, 40, "7:39.6"),
+            w(120, 110, "10:58.93"),
+        ];
+        assert_eq!(
+            freeze_confirmed(&gold, crop, 658_930),
+            Frozen::Finished(658_930)
+        );
         // A row a tenth off is the finish. A second off, the pane's own timer
         // and its final row still agree with each other: the run ended at
         // their value, and the frozen reading was the one that was off.
