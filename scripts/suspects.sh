@@ -166,6 +166,28 @@ fmt(id, clock) AS (
 ),
 pb(game, category, ms, day, cat, clock, exact) AS ($pb_rows),
 posted(game, ms, day, cat, clock) AS ($posted_rows),
+posted_seen(game, ms, day) AS (
+  SELECT DISTINCT p.game, p.ms, p.day
+  FROM posted p JOIN sessions s
+    ON date(s.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
+),
+posted_matched(game, ms, day) AS (
+  SELECT DISTINCT p.game, p.ms, p.day
+  FROM posted p JOIN runs r
+    ON r.game = p.game AND r.outcome = 'finished'
+   AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
+   AND abs(r.final_time_ms - p.ms) <= max(2000, p.ms * 3 / 1000)
+),
+posted_near(game, ms, day, what, k) AS (
+  SELECT p.game, p.ms, p.day, 'run ' || r.id || ' is a ' || r.outcome || ' at ' || f.clock,
+         row_number() OVER (PARTITION BY p.game, p.ms, p.day
+                            ORDER BY abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms), r.id)
+  FROM posted p JOIN runs r
+    ON r.game = p.game
+   AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
+   AND abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms) * 100 <= p.ms
+  JOIN fmt f ON f.id = r.id
+),
 found(at_ms, rule, game, category, what) AS (
   SELECT a.started_at_ms, 'rollover', a.game, a.category,
          'run ' || a.id || ' reset at ' || fa.clock || ', run ' || b.id || ' starts '
@@ -218,20 +240,12 @@ found(at_ms, rule, game, category, what) AS (
   UNION ALL
   SELECT CAST(strftime('%s', p.day || ' 12:00:00', '-1 day', 'utc') AS INTEGER) * 1000, 'posted', p.game, p.cat,
          'he posted ' || p.clock || ' (run ' || p.day || ') and no finish recorded then matches it; '
-         || coalesce((SELECT 'run ' || r.id || ' is a ' || r.outcome || ' at ' || f.clock
-                      FROM runs r JOIN fmt f ON f.id = r.id
-                      WHERE r.game = p.game
-                        AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
-                        AND abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms) * 100 <= p.ms
-                      ORDER BY abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms) LIMIT 1),
-                     'no row of those days is near it')
+         || coalesce(n.what, 'no row of those days is near it')
   FROM posted p
-  WHERE EXISTS (SELECT 1 FROM sessions s
-                WHERE date(s.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day)
-    AND NOT EXISTS (SELECT 1 FROM runs r
-                    WHERE r.game = p.game AND r.outcome = 'finished'
-                      AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
-                      AND abs(r.final_time_ms - p.ms) <= max(2000, p.ms * 3 / 1000))
+  JOIN posted_seen s ON s.game = p.game AND s.ms = p.ms AND s.day = p.day
+  LEFT JOIN posted_matched m ON m.game = p.game AND m.ms = p.ms AND m.day = p.day
+  LEFT JOIN posted_near n ON n.game = p.game AND n.ms = p.ms AND n.day = p.day AND n.k = 1
+  WHERE m.game IS NULL
   UNION ALL
   SELECT b.started_at_ms, 'overlap', b.game, b.category,
          'run ' || b.id || ' (' || b.outcome || ' ' || fb.clock || ') starts '
