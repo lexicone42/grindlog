@@ -44,6 +44,15 @@
 #            16:23.20" the day before he posted 17:58. Names are matched
 #            without case, punctuation, "(NES)" and the words the, a, and, n.
 #
+# posted     the other side of the same file: a best he posted, made while
+#            the bot was recording (a session within the two days up to the
+#            posted date, which runs a day ahead of the box's), with no
+#            finish of that game within two seconds or 0.3% of it on those
+#            days. Only for a game the database has a row of. The line names
+#            the nearest row when one is within 1%: his Flintstones
+#            best of 2026-10-21, 17:37.38, is in the database as a reset at
+#            17:37.91. Dated the day before the posted date.
+#
 # A suspect is a row to look at, not a wrong row: a real reset at 9:55
 # followed by a quick restart is a "rollover" by this rule. Board-tracked
 # rows (categories Arcathlon, Traditional and Big 20 ...) are left out of
@@ -115,6 +124,33 @@ if [ -r "$PB" ]; then
   [ -n "$matched" ] && pb_rows=$matched
 fi
 
+# The same file the other way round, for rule `posted`: every posted best,
+# of a game the database has a row of, under its spelling.
+posted_rows="SELECT NULL, NULL, NULL, NULL, NULL WHERE 0"
+if [ -r "$PB" ]; then
+  listed=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "SELECT DISTINCT game FROM runs" 2>/dev/null \
+    | awk -F'\t' -v q="'" '
+        function norm(s) {
+          s = tolower(s); gsub(/\((nes|famicom|fc|fds)\)/, " ", s); gsub(/[^a-z0-9]+/, " ", s)
+          s = " " s " "; gsub(/ (the|a|and|n) /, " ", s); gsub(/ (the|a|and|n) /, " ", s)
+          gsub(/ +/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s
+        }
+        function clock(sec,   h, m) {
+          h = int(sec / 3600); m = int(sec % 3600 / 60)
+          return (h ? h ":" sprintf("%02d", m) : m) ":" sprintf("%02d", int(sec % 60))
+        }
+        function lit(s) { gsub(q, q q, s); return q s q }
+        NR == FNR { name[norm($0)] = $0; next }
+        /^#/ || $3 + 0 <= 0 || $4 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ { next }
+        {
+          g = norm($1)
+          if (!(g in name)) next
+          printf "%sSELECT %s, %d, %s, %s, %s", (n++ ? " UNION ALL " : ""), lit(name[g]),
+                 $3 * 1000, lit($4), lit($2), lit(clock($3))
+        }' - "$PB")
+  [ -n "$listed" ] && posted_rows=$listed
+fi
+
 out=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "
 WITH w AS (SELECT $from * 1000 AS f, $to * 1000 AS t),
 timed AS (
@@ -129,6 +165,7 @@ fmt(id, clock) AS (
   FROM (SELECT id, coalesce(final_time_ms, last_timer_ms) AS ms FROM runs)
 ),
 pb(game, category, ms, day, cat, clock, exact) AS ($pb_rows),
+posted(game, ms, day, cat, clock) AS ($posted_rows),
 found(at_ms, rule, game, category, what) AS (
   SELECT a.started_at_ms, 'rollover', a.game, a.category,
          'run ' || a.id || ' reset at ' || fa.clock || ', run ' || b.id || ' starts '
@@ -178,6 +215,23 @@ found(at_ms, rule, game, category, what) AS (
           AND r.final_time_ms * 100 <= p.ms * 99)
          OR (p.exact = 1 AND r.final_time_ms * 10 <= p.ms * 9)
          OR (p.exact = 0 AND r.final_time_ms * 100 <= p.ms * 85))
+  UNION ALL
+  SELECT CAST(strftime('%s', p.day || ' 12:00:00', '-1 day', 'utc') AS INTEGER) * 1000, 'posted', p.game, p.cat,
+         'he posted ' || p.clock || ' (run ' || p.day || ') and no finish recorded then matches it; '
+         || coalesce((SELECT 'run ' || r.id || ' is a ' || r.outcome || ' at ' || f.clock
+                      FROM runs r JOIN fmt f ON f.id = r.id
+                      WHERE r.game = p.game
+                        AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
+                        AND abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms) * 100 <= p.ms
+                      ORDER BY abs(coalesce(r.final_time_ms, r.last_timer_ms) - p.ms) LIMIT 1),
+                     'no row of those days is near it')
+  FROM posted p
+  WHERE EXISTS (SELECT 1 FROM sessions s
+                WHERE date(s.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day)
+    AND NOT EXISTS (SELECT 1 FROM runs r
+                    WHERE r.game = p.game AND r.outcome = 'finished'
+                      AND date(r.started_at_ms / 1000, 'unixepoch', 'localtime') BETWEEN date(p.day, '-2 day') AND p.day
+                      AND abs(r.final_time_ms - p.ms) <= max(2000, p.ms * 3 / 1000))
   UNION ALL
   SELECT b.started_at_ms, 'overlap', b.game, b.category,
          'run ' || b.id || ' (' || b.outcome || ' ' || fb.clock || ') starts '

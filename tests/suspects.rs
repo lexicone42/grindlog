@@ -48,6 +48,14 @@ INSERT INTO runs VALUES (14,'Monster Party','Any%',2,1000071000000,1000072080000
 INSERT INTO runs VALUES (15,'The Flintstones: Surprise at Dinosaur Peak','Any% No Manipulation',1,1000073000000,1000074010000,'finished',NULL,1000000,1000000,5,1);
 INSERT INTO runs VALUES (16,'The Flintstones: Surprise at Dinosaur Peak','Any% No Manipulation',2,1000075000000,1000075910000,'finished',NULL,900000,900000,5,2);
 INSERT INTO runs VALUES (17,'Clash at Demonhead','Other',1,1000076000000,1000077560000,'finished',NULL,1550300,1550300,5,NULL);
+-- A best he posted for a day the bot was recording: the finish of that day
+-- is 2.8 s off it and the row that holds it is a reset (Uninvited,
+-- 2026-10-29). Monster Party's is matched by its finish, the others were
+-- made when nothing was recording.
+CREATE TABLE sessions (id INTEGER PRIMARY KEY, started_at_ms INTEGER);
+INSERT INTO sessions VALUES (5, 1000069000000);
+INSERT INTO runs VALUES (18,'Uninvited','Any%',1,1000078000000,1000078661000,'finished',NULL,660840,660840,5,1);
+INSERT INTO runs VALUES (19,'Uninvited','Big 20 #23',1,1000079000000,1000079660000,'reset','zeroed',NULL,658430,5,2);
 ";
 
 /// What `scripts/fetch-pbs.sh` writes: game, category, seconds, the day the
@@ -55,8 +63,10 @@ INSERT INTO runs VALUES (17,'Clash at Demonhead','Other',1,1000076000000,1000077
 const BESTS: &str = "# fetched 2001-09-12T00:00:00+00:00 user x\n\
 Clash at Demonhead\tAny%\t1788\t2000-10-16\t40\t\n\
 Monster Party\tAny%\t1078\t2001-09-10\t28\t\n\
-Monster Party\t100%\t1500\t2001-09-10\t3\t\n\
-The Flintstones: The Surprise at Dinosaur Peak!\tAny% No Manipulation\t1057.38\t1999-10-22\t28\t\n";
+Monster Party\t100%\t1500\t2000-03-01\t3\t\n\
+The Flintstones: The Surprise at Dinosaur Peak!\tAny% No Manipulation\t1057.38\t1999-10-22\t28\t\n\
+Uninvited\tAny%\t658\t2001-09-10\t3\t\n\
+Zelda II: The Adventure of Link\t100%\t4672\t2001-09-10\t56\t\n";
 
 #[test]
 fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
@@ -125,9 +135,25 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         has("pb", "run 16 finished 15:00.00, 15% under the 17:37", ""),
         "{text}"
     );
+    assert!(
+        has(
+            "posted",
+            "Uninvited [Any%]: he posted 10:58 (run 2001-09-10)",
+            "run 19 is a reset at 10:58.43"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("SUSPECT posted "))
+            .count(),
+        1,
+        "{text}"
+    );
     // The plain restart, the honest finishes, the board rows, and the
     // finishes a posted best does not contradict: nothing.
-    for id in [3, 4, 5, 6, 11, 12, 14, 15, 17] {
+    for id in [3, 4, 5, 6, 11, 12, 14, 15, 17, 18] {
         assert!(
             !lines.iter().any(|l| l.contains(&format!("run {id} "))),
             "run {id} is no suspect:\n{text}"
