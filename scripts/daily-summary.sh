@@ -247,6 +247,10 @@ else
 fi
 
 # --- rows with the shape of a known recording defect (scripts/suspects.sh).
+# Its one rule held against a time the bot did not read needs his posted
+# bests: asked for again once the file is a week old, and a failure to get
+# them (no network, no curl) costs that rule only.
+./scripts/fetch-pbs.sh --max-age 7 >/dev/null 2>&1 || true
 sus=$(NG_DB="$DB" ./scripts/suspects.sh --day "$day" 2>/dev/null | grep '^SUSPECT ' || true)
 if [ -n "$sus" ]; then
   suspects=$(grep -c . <<< "$sus")

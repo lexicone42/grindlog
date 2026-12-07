@@ -39,7 +39,24 @@ INSERT INTO runs VALUES (10,'Kid Icarus','Any%',2,1000053600500,1000054057000,'r
 -- Board rows overlap by nature and are left alone.
 INSERT INTO runs VALUES (11,'Batman','Arcathlon',1,1000060000000,1000060900000,'finished',NULL,838000,838000,4,NULL);
 INSERT INTO runs VALUES (12,'Castlevania','Arcathlon',1,1000060001000,1000061900000,'finished',NULL,993000,1831000,4,NULL);
+-- Against the bests he posted (the personal-bests file below): a finish 9%
+-- under a best run the day after it, and one a hair under it; a finish 5%
+-- and one 15% under an old best, the game spelt as the site spells it; a
+-- finish 13% under the only category posted, which is not the row's.
+INSERT INTO runs VALUES (13,'Monster Party','Any%',1,1000070000000,1000070990000,'finished',NULL,983250,983250,5,3);
+INSERT INTO runs VALUES (14,'Monster Party','Any%',2,1000071000000,1000072080000,'finished',NULL,1075000,1075000,5,4);
+INSERT INTO runs VALUES (15,'The Flintstones: Surprise at Dinosaur Peak','Any% No Manipulation',1,1000073000000,1000074010000,'finished',NULL,1000000,1000000,5,1);
+INSERT INTO runs VALUES (16,'The Flintstones: Surprise at Dinosaur Peak','Any% No Manipulation',2,1000075000000,1000075910000,'finished',NULL,900000,900000,5,2);
+INSERT INTO runs VALUES (17,'Clash at Demonhead','Other',1,1000076000000,1000077560000,'finished',NULL,1550300,1550300,5,NULL);
 ";
+
+/// What `scripts/fetch-pbs.sh` writes: game, category, seconds, the day the
+/// run was made, place, link.
+const BESTS: &str = "# fetched 2001-09-12T00:00:00+00:00 user x\n\
+Clash at Demonhead\tAny%\t1788\t2000-10-16\t40\t\n\
+Monster Party\tAny%\t1078\t2001-09-10\t28\t\n\
+Monster Party\t100%\t1500\t2001-09-10\t3\t\n\
+The Flintstones: The Surprise at Dinosaur Peak!\tAny% No Manipulation\t1057.38\t1999-10-22\t28\t\n";
 
 #[test]
 fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
@@ -51,6 +68,8 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("runs.db");
+    let bests = dir.join("personal-bests.tsv");
+    std::fs::write(&bests, BESTS).unwrap();
     let made = Command::new("sqlite3").arg(&db).arg(DB).output().unwrap();
     assert!(
         made.status.success(),
@@ -62,6 +81,7 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         .arg(repo.join("scripts/suspects.sh"))
         .arg("--all")
         .env("NG_DB", &db)
+        .env("NG_PB_FILE", &bests)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -93,8 +113,21 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         ),
         "{text}"
     );
-    // The plain restart, the honest finishes and the board rows: nothing.
-    for id in [3, 4, 5, 6, 11, 12] {
+    assert!(
+        has(
+            "pb",
+            "run 13 finished 16:23.25, 9% under the 17:58",
+            "(Any%, run 2001-09-10)"
+        ),
+        "{text}"
+    );
+    assert!(
+        has("pb", "run 16 finished 15:00.00, 15% under the 17:37", ""),
+        "{text}"
+    );
+    // The plain restart, the honest finishes, the board rows, and the
+    // finishes a posted best does not contradict: nothing.
+    for id in [3, 4, 5, 6, 11, 12, 14, 15, 17] {
         assert!(
             !lines.iter().any(|l| l.contains(&format!("run {id} "))),
             "run {id} is no suspect:\n{text}"
@@ -107,6 +140,7 @@ fn the_shapes_of_the_mended_rows_are_suspects_and_a_plain_restart_is_not() {
         .arg(repo.join("scripts/suspects.sh"))
         .args(["--day", "1999-01-01"])
         .env("NG_DB", &db)
+        .env("NG_PB_FILE", &bests)
         .output()
         .unwrap();
     assert_eq!(

@@ -32,6 +32,18 @@
 #            two seconds of each other: a phantom or a double filing (New
 #            Ghostbusters II 2026-10-28, an 8-second reset inside a run).
 #
+# pb         a finish under the personal best he has posted on speedrun.com
+#            for that game and category (bench/personal-bests.tsv, written
+#            by scripts/fetch-pbs.sh; no file, no rule): by 1% or more when
+#            the posted run was made on or after the day of the finish (he
+#            went on to post a slower one), by 10% or more when it is older
+#            (he may not have submitted since), and by 15% or more against
+#            the fastest category he has posted when the row's own category
+#            is not one of them. This is the one rule measured against a
+#            time the bot did not read: Monster Party 2026-10-28, "finished
+#            16:23.20" the day before he posted 17:58. Names are matched
+#            without case, punctuation, "(NES)" and the words the, a, and, n.
+#
 # A suspect is a row to look at, not a wrong row: a real reset at 9:55
 # followed by a quick restart is a "rollover" by this rule. Board-tracked
 # rows (categories Arcathlon, Traditional and Big 20 ...) are left out of
@@ -66,6 +78,43 @@ case $mode in
 esac
 [ -r "$DB" ] || { echo "suspects: cannot read $DB" >&2; exit 1; }
 
+# The posted personal bests, as rows for the query: one per (game, category)
+# of the database's timed finishes that the file has a name for, in the
+# database's own spellings. The file's category when the two match, else the
+# game's fastest posted category (exact = 0).
+PB=${NG_PB_FILE:-bench/personal-bests.tsv}
+pb_rows="SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL WHERE 0"
+if [ -r "$PB" ]; then
+  matched=$(sqlite3 -readonly -cmd '.timeout 5000' -separator $'\t' "$DB" "
+      SELECT DISTINCT game, category FROM runs
+      WHERE outcome = 'finished' AND category NOT IN ('Arcathlon', 'Traditional') AND category NOT LIKE 'Big 20%'" 2>/dev/null \
+    | awk -F'\t' -v q="'" '
+        function norm(s) {
+          s = tolower(s); gsub(/\((nes|famicom|fc|fds)\)/, " ", s); gsub(/[^a-z0-9]+/, " ", s)
+          s = " " s " "; gsub(/ (the|a|and|n) /, " ", s); gsub(/ (the|a|and|n) /, " ", s)
+          gsub(/ +/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s
+        }
+        function clock(sec,   h, m) {
+          h = int(sec / 3600); m = int(sec % 3600 / 60)
+          return (h ? h ":" sprintf("%02d", m) : m) ":" sprintf("%02d", int(sec % 60))
+        }
+        function lit(s) { gsub(q, q q, s); return q s q }
+        NR == FNR {
+          if ($0 ~ /^#/ || $3 + 0 <= 0) next
+          g = norm($1); k = g SUBSEP norm($2)
+          if (!(k in secs) || $3 + 0 < secs[k]) { secs[k] = $3 + 0; day[k] = $4; cat[k] = $2 }
+          if (!(g in best) || $3 + 0 < secs[best[g]]) best[g] = k
+          next
+        }
+        {
+          g = norm($1); k = g SUBSEP norm($2); exact = 1
+          if (!(k in secs)) { if (!(g in best)) next; k = best[g]; exact = 0 }
+          printf "%sSELECT %s, %s, %d, %s, %s, %s, %d", (n++ ? " UNION ALL " : ""), lit($1), lit($2),
+                 secs[k] * 1000, lit(day[k]), lit(cat[k]), lit(clock(secs[k])), exact
+        }' "$PB" -)
+  [ -n "$matched" ] && pb_rows=$matched
+fi
+
 out=$(sqlite3 -readonly -cmd '.timeout 5000' "$DB" "
 WITH w AS (SELECT $from * 1000 AS f, $to * 1000 AS t),
 timed AS (
@@ -79,6 +128,7 @@ fmt(id, clock) AS (
            || ':' || printf('%02d.%02d', ms % 60000 / 1000, ms % 1000 / 10) END
   FROM (SELECT id, coalesce(final_time_ms, last_timer_ms) AS ms FROM runs)
 ),
+pb(game, category, ms, day, cat, clock, exact) AS ($pb_rows),
 found(at_ms, rule, game, category, what) AS (
   SELECT a.started_at_ms, 'rollover', a.game, a.category,
          'run ' || a.id || ' reset at ' || fa.clock || ', run ' || b.id || ' starts '
@@ -117,6 +167,17 @@ found(at_ms, rule, game, category, what) AS (
     GROUP BY game, category
   ) m ON m.game = r.game AND m.category = r.category
   WHERE r.outcome = 'finished' AND m.n >= 4 AND r.final_time_ms * 10 < m.med * 6
+  UNION ALL
+  SELECT r.started_at_ms, 'pb', r.game, r.category,
+         'run ' || r.id || ' finished ' || f.clock || ', '
+         || max(1, CAST(round(100 - 100.0 * r.final_time_ms / p.ms) AS INTEGER)) || '% under the ' || p.clock
+         || ' he posted on speedrun.com (' || p.cat || ', run ' || p.day || ')'
+  FROM timed r JOIN pb p ON p.game = r.game AND p.category = r.category JOIN fmt f ON f.id = r.id
+  WHERE r.outcome = 'finished' AND r.final_time_ms IS NOT NULL
+    AND ((p.exact = 1 AND p.day >= date(r.started_at_ms / 1000, 'unixepoch', 'localtime')
+          AND r.final_time_ms * 100 <= p.ms * 99)
+         OR (p.exact = 1 AND r.final_time_ms * 10 <= p.ms * 9)
+         OR (p.exact = 0 AND r.final_time_ms * 100 <= p.ms * 85))
   UNION ALL
   SELECT b.started_at_ms, 'overlap', b.game, b.category,
          'run ' || b.id || ' (' || b.outcome || ' ' || fb.clock || ') starts '
