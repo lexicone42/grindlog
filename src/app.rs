@@ -5530,10 +5530,12 @@ pub async fn run(cfg: Config) -> Result<()> {
         // for it — or let through as it came when no pass happened within
         // FREEZE_HOLD_MS (the layout lost its lock in the same moment),
         // which is the old behaviour and says so in the log.
+        let mut freeze_judged = false;
         if let Some((ev, since)) = held_freeze.as_ref() {
-            let last_ms = match ev {
-                Event::Reset { last_ms, .. } => *last_ms,
-                _ => 0,
+            let (last_ms, was_finish) = match ev {
+                Event::Reset { last_ms, .. } => (*last_ms, false),
+                Event::Finished { final_ms } => (*final_ms, true),
+                _ => (0, false),
             };
             let verdict = match (&passed_pane, t - since > FREEZE_HOLD_MS) {
                 (Some(w), _) => {
@@ -5546,6 +5548,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             };
             if let Some(v) = verdict {
                 held_freeze = None;
+                freeze_judged = true;
                 // What goes through is never the TooShort reset it came in
                 // as — the hold block below would only hold it again — but
                 // the finish it was found to be, or a reset that says paused.
@@ -5575,6 +5578,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                             reason: crate::state::ResetReason::Paused,
                         }
                     }
+                    // A finish over the floor that the pane could not
+                    // gainsay stays the finish it was.
+                    Frozen::Unreadable if was_finish => Event::Finished { final_ms: last_ms },
                     Frozen::Unreadable => {
                         // Nothing on the pane to judge by: a finish, unless the
                         // value is a fifth or more under his best for the game,
@@ -5675,6 +5681,26 @@ pub async fn run(cfg: Config) -> Result<()> {
                     .and_then(|c| c.foreign.as_ref())
                     .or(foreign_target.as_ref());
                 if held_freeze.is_none() && target.is_some_and(|f| *last_ms >= f.min_final_ms) {
+                    held_freeze = Some((ev.clone(), t));
+                    last_sob_read_t = i64::MIN / 2;
+                    continue;
+                }
+            }
+            // A foreign run's timer stopped OVER the tracked game's floor is
+            // the same question, and the state machine answers it "finished"
+            // unasked: the floor is Ninja Gaiden's eleven minutes and says
+            // nothing about a game of forty. Faxanadu, 2026-12-07: abandoned
+            // in split 3 of 7 with the timer stopped at 11:23.30, filed as a
+            // finish and his best, where the two before it, stopped at 10:48
+            // and 9:13, went to the pane and were pauses. The pane is asked
+            // here too, and only its "paused" overturns the finish.
+            if let Event::Finished { .. } = &ev {
+                let foreign = current
+                    .as_ref()
+                    .and_then(|c| c.foreign.as_ref())
+                    .or(foreign_target.as_ref())
+                    .is_some();
+                if foreign && !freeze_judged && held_freeze.is_none() {
                     held_freeze = Some((ev.clone(), t));
                     last_sob_read_t = i64::MIN / 2;
                     continue;
@@ -8707,6 +8733,17 @@ mod tests {
             w(120, 110, "5:24.50"),
         ];
         assert_eq!(freeze_confirmed(&midway, crop, 324_500), Frozen::Paused);
+        // Faxanadu, stopped at 11:23.30 in split 3 of 7: over the tracked
+        // game's floor, so the state machine had called it a finish, and
+        // the pane is asked all the same.
+        let third = [
+            w(20, 40, "4:48.6"),
+            w(40, 40, "9:54.3"),
+            w(60, 40, "17:28.6"),
+            w(80, 40, "41:36.9"),
+            w(120, 110, "11:23.30"),
+        ];
+        assert_eq!(freeze_confirmed(&third, crop, 683_300), Frozen::Paused);
         // Uninvited, a best: the final row is gold and was not read, and
         // the timer stands over every row that was.
         let gold = [

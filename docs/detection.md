@@ -686,6 +686,12 @@ Three details it must get right, each of which was a bug first:
   `paused`. The same for one no pass
   reached within five seconds (a layout that lost its lock in the same
   moment). Only foreign runs are held; the tracked game's floor is its own.
+  A foreign timer stopped OVER the tracked game's floor is held and judged
+  the same way, though the state machine calls it a finish: that floor says
+  nothing about a game of forty minutes (Faxanadu, 2026-12-07, abandoned in
+  split 3 of 7 with the timer stopped at 11:23.30, was filed as his best).
+  There only the pane's "paused" overturns the finish; a pane that could
+  not be read leaves it one.
 
 Measured on `2868800526`, which is the broadcast that produced the
 fabricated runs: the Die Hard window records ten Die Hard runs (five
