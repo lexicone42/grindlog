@@ -33,6 +33,7 @@ mod signature;
 mod splits;
 mod state;
 mod stats;
+mod textnet;
 mod timeparse;
 mod twitch_hls;
 mod util;

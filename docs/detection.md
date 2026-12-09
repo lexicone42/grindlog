@@ -1103,6 +1103,45 @@ three finished runs where its final time differed from grindlog's by
 hundredths again. `tests/fixtures/cnn/` holds real crops named by their
 reading, and a test reads them with the shipped weights.
 
+### A learned reader for the pane's words, in shadow
+
+`src/textnet.rs` is a second reader for the words on the pane (row names,
+the header): a small net with CTC decoding, trained by the sibling
+`timer-ocr` project (`text ...`, weights `models-text/text_ocr.json`
+there; they are not shipped in this repository). Nothing recorded uses it.
+With `NG_TEXT_SHADOW=<text_ocr.json>` in the environment every pane pass
+also reads, with the net, each board row's name column (from the pane's
+left edge to the row's first time cell, as `board::read_board_spans` found
+them) and the band above the first row, and appends one JSON line per pass
+to `NG_TEXT_SHADOW_LOG` (default `text-shadow.jsonl`) holding tesseract's
+reading and the net's side by side. The net was trained on 852-pixel-wide
+frames, so the pass scales the pane image down from the canvas first.
+
+The log is scored without labels on a marathon day, where the roster's
+order is the truth of a ten-row board:
+
+```
+NG_TEXT_SHADOW=text_ocr.json NG_TEXT_SHADOW_LOG=day.jsonl \
+  scripts/replay-window.sh live.toml <vod or file> 0 28800
+NG_TEXT_SHADOW_EVAL="day.jsonl" NG_TEXT_EVENT="#6" cargo test --release \
+  scores_a_shadow_log -- --ignored --nocapture
+```
+
+It prints how often each reader's row was placed on the right game, on
+another, or on none, the same for "tesseract, else the net", and how often
+each read the header as the event. On the two days it had never seen
+(Arcathlon #6 and #7, December 2026; 1940 rows) the net placed 91-92% of
+rows right against tesseract's 84-88%, the two together 93-96%, and
+neither placed a row on a wrong game; it read the event's header on
+94-100% of boards against 9-38%. Both days had already landed 10/10 on
+tesseract alone (the tracker needs each row named on some pass, not on
+every one), which is why it stays a shadow: the day to try it in earnest
+is one whose audit comes in short because a row was never named. Two
+things it does not do yet: its row readings carry the digits of a faint
+delta column the cell pass did not find ("Jackie Chan91"; the roster
+placement absorbs them), and on a one-game pane the band above the rows
+often yields the category line rather than the title.
+
 ### Finding the timer geometry-free
 
 The slot net reads a crop whose geometry it was trained on: where the
