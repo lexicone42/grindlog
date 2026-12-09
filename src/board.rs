@@ -366,6 +366,29 @@ pub(crate) fn title_lines(
 /// drawn yet, a highlighted row whose times went unread). A row's name is
 /// the letters-pass words on its line left of its first cell.
 pub fn read_board(words: &[ocr::Word], letters: &[ocr::Word], scale: u32, timer: R) -> Board {
+    read_board_spans(words, letters, scale, timer).0
+}
+
+/// Where the board's names are, for a reader that wants the pixels rather
+/// than tesseract's words: in 1x crop pixels.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NameSpans {
+    /// Per row of the board, in its order: the row's centre and where its
+    /// name column ends (its first cell, or the columns' left edge).
+    pub rows: Vec<(i64, i64)>,
+    /// The leftmost name word of any row: the board's left edge.
+    pub left: Option<i64>,
+    /// The rightmost cell of any row.
+    pub right: Option<i64>,
+}
+
+/// `read_board` and the geometry it read the names by.
+pub fn read_board_spans(
+    words: &[ocr::Word],
+    letters: &[ocr::Word],
+    scale: u32,
+    timer: R,
+) -> (Board, NameSpans) {
     let sc = scale.max(1) as i64;
     let tm = Bx {
         x: timer.0 as i64 * sc,
@@ -616,12 +639,37 @@ pub fn read_board(words: &[ocr::Word], letters: &[ocr::Word], scale: u32, timer:
         .max_by_key(|w| w.y)
         .map(|w| w.text.trim().to_string());
 
-    Board {
-        title,
-        subtitle,
-        counter,
-        rows: out_rows,
-    }
+    let limit_of = |r: &Row| r.cells.first().map(|c| c.b.x).or(cells_left);
+    let spans = NameSpans {
+        rows: rows
+            .iter()
+            .map(|r| (r.cy / sc, limit_of(r).unwrap_or(0) / sc))
+            .collect(),
+        left: rows
+            .iter()
+            .flat_map(|r| {
+                let limit = limit_of(r).unwrap_or(i64::MAX);
+                r.names
+                    .iter()
+                    .filter(move |(b, _)| b.right() <= limit + 2 * sc)
+                    .map(|(b, _)| b.x / sc)
+            })
+            .min(),
+        right: rows
+            .iter()
+            .flat_map(|r| r.cells.iter())
+            .map(|c| c.b.right() / sc)
+            .max(),
+    };
+    (
+        Board {
+            title,
+            subtitle,
+            counter,
+            rows: out_rows,
+        },
+        spans,
+    )
 }
 
 /// Lowercase, alphanumerics and single spaces: "Ninja Gaiden (NES" and

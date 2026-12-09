@@ -1393,7 +1393,10 @@ async fn measure_pane(
         );
     }
     let geom = pane_geometry(&words, &letters, UP, timer, acts);
-    let board = board::read_board(&words, &letters, UP, timer);
+    let (board, spans) = board::read_board_spans(&words, &letters, UP, timer);
+    if let Some(net) = crate::textnet::shadow() {
+        crate::textnet::shadow_pass(net, union_img, &board, &spans);
+    }
     if !board.rows.is_empty() {
         debug!(
             "board: {:?} [{:?}], counter {:?}, rows {:?}",

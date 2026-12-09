@@ -1,0 +1,393 @@
+//! The learned text reader for the pane's words (row names, the header):
+//! a small convolutional net with CTC decoding, trained by the `timer-ocr`
+//! project (`text ...`), whose `src/text/net.rs` and the reading half of
+//! `src/text/data.rs` this file is a copy of (keep them in step; the
+//! contract is its `models-text/TEXT_CONTRACT.md`). Plain arithmetic: no
+//! ML runtime.
+//!
+//! Shadow only in this version: with `NG_TEXT_SHADOW=<text_ocr.json>` set,
+//! every pane pass also reads each board row's name column and the band
+//! above the first row with it and appends what it read, beside what
+//! tesseract read, to `NG_TEXT_SHADOW_LOG` (default `text-shadow.jsonl`).
+//! Nothing recorded depends on it.
+
+use anyhow::{bail, Result};
+use image::GrayImage;
+use serde::Deserialize;
+use std::path::Path;
+
+/// The net's input height: a band centred on the line, in the stream's
+/// 852x480 pixels.
+pub const H: usize = 20;
+/// Columns of a crop's own background appended on the right before the
+/// net runs: more than its layers reach.
+pub const RPAD: usize = 32;
+
+/// One convolution: weights `[out][inp][kh][kw]` row-major, zero padding
+/// `ph` rows and `pw` columns each side, dilation `dh`, `dw`, stride 1.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Conv {
+    pub out: usize,
+    pub inp: usize,
+    pub kh: usize,
+    pub kw: usize,
+    pub ph: usize,
+    pub pw: usize,
+    pub dh: usize,
+    pub dw: usize,
+    pub w: Vec<f32>,
+    pub b: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TextWeights {
+    /// What each class after the blank (class 0) writes.
+    pub chars: String,
+    /// Input rows (native 852x480 pixels).
+    pub h: usize,
+    /// b1, b2 (each followed by a 2x1 max pool), b3, b4: conv then ReLU.
+    pub stem: Vec<Conv>,
+    /// Temporal convolutions, each conv then ReLU; from the second on
+    /// added to their input.
+    pub temporal: Vec<Conv>,
+    /// The 1x1 classifier, no activation.
+    pub out: Conv,
+}
+
+/// A feature map: `c` channels of `h` by `w`.
+#[derive(Debug, Clone)]
+pub struct Map {
+    pub c: usize,
+    pub h: usize,
+    pub w: usize,
+    pub v: Vec<f32>,
+}
+
+impl Conv {
+    pub fn apply(&self, x: &Map, relu: bool) -> Map {
+        assert_eq!(x.c, self.inp, "channels in");
+        let oh = x.h + 2 * self.ph - self.dh * (self.kh - 1);
+        let ow = x.w + 2 * self.pw - self.dw * (self.kw - 1);
+        let mut v = vec![0.0f32; self.out * oh * ow];
+        for o in 0..self.out {
+            let dst = &mut v[o * oh * ow..(o + 1) * oh * ow];
+            dst.iter_mut().for_each(|d| *d = self.b[o]);
+            for i in 0..self.inp {
+                let src = &x.v[i * x.h * x.w..(i + 1) * x.h * x.w];
+                for ky in 0..self.kh {
+                    for kx in 0..self.kw {
+                        let wt = self.w[((o * self.inp + i) * self.kh + ky) * self.kw + kx];
+                        if wt == 0.0 {
+                            continue;
+                        }
+                        // Output column ox reads input column
+                        // ox + kx*dw - pw; only the in-range span.
+                        let off_x = (kx * self.dw) as isize - self.pw as isize;
+                        let x_lo = (-off_x).max(0) as usize;
+                        let x_hi = ((x.w as isize - off_x).min(ow as isize)).max(0) as usize;
+                        if x_lo >= x_hi {
+                            continue;
+                        }
+                        for oy in 0..oh {
+                            let iy = oy as isize + (ky * self.dh) as isize - self.ph as isize;
+                            if iy < 0 || iy >= x.h as isize {
+                                continue;
+                            }
+                            let srow = &src[iy as usize * x.w..(iy as usize + 1) * x.w];
+                            let drow = &mut dst[oy * ow..(oy + 1) * ow];
+                            let s0 = (x_lo as isize + off_x) as usize;
+                            for (d, s) in drow[x_lo..x_hi]
+                                .iter_mut()
+                                .zip(&srow[s0..s0 + (x_hi - x_lo)])
+                            {
+                                *d += wt * s;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if relu {
+            v.iter_mut().for_each(|a| *a = a.max(0.0));
+        }
+        Map {
+            c: self.out,
+            h: oh,
+            w: ow,
+            v,
+        }
+    }
+}
+
+/// 2x1 max pool, stride 2x1 (an odd last row is dropped, as burn does).
+pub fn pool_rows(x: &Map) -> Map {
+    let oh = x.h / 2;
+    let mut v = Vec::with_capacity(x.c * oh * x.w);
+    for c in 0..x.c {
+        for oy in 0..oh {
+            let a = &x.v[(c * x.h + 2 * oy) * x.w..(c * x.h + 2 * oy + 1) * x.w];
+            let b = &x.v[(c * x.h + 2 * oy + 1) * x.w..(c * x.h + 2 * oy + 2) * x.w];
+            v.extend(a.iter().zip(b).map(|(p, q)| p.max(*q)));
+        }
+    }
+    Map {
+        c: x.c,
+        h: oh,
+        w: x.w,
+        v,
+    }
+}
+
+impl TextWeights {
+    pub fn load(path: &Path) -> Result<Self> {
+        let w: Self = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        if w.stem.len() != 4 {
+            bail!("{}: expected four stem convolutions", path.display());
+        }
+        Ok(w)
+    }
+
+    /// Logits `[classes][w]` for a normalised `h` x `w` crop.
+    /// The crop is followed by `RPAD` columns of its background (median)
+    /// and only its own `w` columns of logits are kept.
+    pub fn logits(&self, px: &[f32], w: usize) -> Map {
+        let bg = background(px);
+        let pw = w + RPAD;
+        let mut v = Vec::with_capacity(self.h * pw);
+        for y in 0..self.h {
+            v.extend_from_slice(&px[y * w..(y + 1) * w]);
+            v.extend(std::iter::repeat_n(bg, RPAD));
+        }
+        let mut x = Map {
+            c: 1,
+            h: self.h,
+            w: pw,
+            v,
+        };
+        for (i, c) in self.stem.iter().enumerate() {
+            x = c.apply(&x, true);
+            if i < 2 {
+                x = pool_rows(&x);
+            }
+        }
+        for (i, c) in self.temporal.iter().enumerate() {
+            let y = c.apply(&x, true);
+            x = if i == 0 {
+                y
+            } else {
+                Map {
+                    v: x.v.iter().zip(&y.v).map(|(a, b)| a + b).collect(),
+                    ..y
+                }
+            };
+        }
+        let o = self.out.apply(&x, false);
+        let mut v = Vec::with_capacity(o.c * w);
+        for k in 0..o.c {
+            v.extend_from_slice(&o.v[k * pw..k * pw + w]);
+        }
+        Map { c: o.c, h: 1, w, v }
+    }
+
+    /// Per-column class probabilities.
+    pub fn probs(&self, px: &[f32], w: usize) -> Vec<Vec<f32>> {
+        let l = self.logits(px, w);
+        (0..l.w)
+            .map(|t| {
+                let col: Vec<f32> = (0..l.c).map(|k| l.v[k * l.w + t]).collect();
+                let m = col.iter().cloned().fold(f32::MIN, f32::max);
+                let e: Vec<f32> = col.iter().map(|v| (v - m).exp()).collect();
+                let s: f32 = e.iter().sum();
+                e.into_iter().map(|v| v / s).collect()
+            })
+            .collect()
+    }
+
+    /// Read a raw grey crop `H` rows by `w` columns: the text and the
+    /// lowest per-character probability.
+    pub fn read(&self, raw: &[u8], w: usize) -> (String, f32) {
+        assert_eq!(raw.len(), H * w, "crop size");
+        greedy(&self.chars, &self.probs(&normalise(raw), w))
+    }
+}
+
+/// Best-path decoding: the most likely class per step, repeats merged,
+/// blanks dropped; with the lowest per-character probability as the
+/// confidence (1.0 for an empty reading).
+pub fn greedy(chars_of: &str, probs: &[Vec<f32>]) -> (String, f32) {
+    let chars: Vec<char> = chars_of.chars().collect();
+    let mut out = String::new();
+    let mut conf = 1.0f32;
+    let mut prev = 0usize;
+    let mut run_best = 0.0f32;
+    for p in probs {
+        let (k, v) = p.iter().enumerate().fold(
+            (0, f32::MIN),
+            |b, (i, v)| if *v > b.1 { (i, *v) } else { b },
+        );
+        if k != prev {
+            if prev != 0 {
+                conf = conf.min(run_best);
+            }
+            if k != 0 {
+                out.push(chars[k - 1]);
+            }
+            run_best = v;
+        } else {
+            run_best = run_best.max(v);
+        }
+        prev = k;
+    }
+    if prev != 0 {
+        conf = conf.min(run_best);
+    }
+    // A label never starts or ends in a space; the pane border at a crop's
+    // left edge sometimes reads as one.
+    (out.trim().to_string(), conf)
+}
+
+/// Cut `x0..x1` by `rows` rows centred on `cy` out of a region image,
+/// replicating the edge where it runs off.
+pub fn cut(img: &GrayImage, x0: i32, x1: i32, cy: f32, rows: usize) -> Vec<u8> {
+    let (iw, ih) = (img.width() as i32, img.height() as i32);
+    let top = cy.round() as i32 - (rows as i32) / 2;
+    let mut v = Vec::with_capacity(rows * (x1 - x0).max(0) as usize);
+    for y in top..top + rows as i32 {
+        for x in x0..x1 {
+            v.push(
+                img.get_pixel(x.clamp(0, iw - 1) as u32, y.clamp(0, ih - 1) as u32)
+                    .0[0],
+            );
+        }
+    }
+    v
+}
+
+/// The input as the net sees it: light ink on a dark ground (a crop whose
+/// median is bright is turned over), stretched so the 2nd and 98th
+/// percentiles are 0 and 1. A crop with almost no contrast is only scaled.
+pub fn normalise(px: &[u8]) -> Vec<f32> {
+    if px.is_empty() {
+        return vec![];
+    }
+    let mut s = px.to_vec();
+    s.sort_unstable();
+    let med = s[s.len() / 2];
+    let flip = med > 128;
+    let at = |q: f32| s[((s.len() - 1) as f32 * q).round() as usize] as f32;
+    let (mut lo, mut hi) = (at(0.02), at(0.98));
+    if flip {
+        (lo, hi) = (255.0 - hi, 255.0 - lo);
+    }
+    let span = hi - lo;
+    px.iter()
+        .map(|p| {
+            let v = if flip { 255.0 - *p as f32 } else { *p as f32 };
+            if span < 24.0 {
+                v / 255.0
+            } else {
+                ((v - lo) / span).clamp(0.0, 1.0)
+            }
+        })
+        .collect()
+}
+
+/// A crop's background, for padding a batch: its median.
+pub fn background(px: &[f32]) -> f32 {
+    let mut s = px.to_vec();
+    s.sort_by(|a, b| a.total_cmp(b));
+    s.get(s.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// The weights named by `NG_TEXT_SHADOW`, loaded once; None when it is not
+/// set or the file does not load (said once).
+pub fn shadow() -> Option<&'static TextWeights> {
+    static NET: std::sync::OnceLock<Option<TextWeights>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| {
+        let path = std::env::var("NG_TEXT_SHADOW").ok()?;
+        match TextWeights::load(Path::new(&path)) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!("NG_TEXT_SHADOW {path}: {e:#}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// One pane pass read both ways, appended to the shadow log: per board row
+/// tesseract's name and the net's reading of the row's name column, and
+/// the distinct things the net read in the band above the first row.
+pub fn shadow_pass(
+    net: &TextWeights,
+    img: &GrayImage,
+    board: &crate::board::Board,
+    spans: &crate::board::NameSpans,
+) {
+    let Some(left) = spans.left else { return };
+    let x0 = (left - 2) as i32;
+    let rows: Vec<serde_json::Value> = board
+        .rows
+        .iter()
+        .zip(&spans.rows)
+        .map(|(r, (cy, limit))| {
+            let x1 = (*limit - 2) as i32;
+            let (text, conf) = if x1 - x0 >= 8 {
+                net.read(&cut(img, x0, x1, *cy as f32, H), (x1 - x0) as usize)
+            } else {
+                (String::new(), 0.0)
+            };
+            serde_json::json!({
+                "y": r.y, "cy": cy, "x0": x0, "x1": x1,
+                "tess": r.name, "net": text, "conf": (conf * 100.0).round() / 100.0,
+                "cells": r.cells,
+            })
+        })
+        .collect();
+    // The header by reading: every band centre from 10 to 44 px above the
+    // first row, across the board's width; runs of the same reading are one
+    // line, kept at its most confident.
+    let mut header: Vec<(String, f32, i64)> = Vec::new();
+    if let (Some((first, _)), Some(right)) = (spans.rows.first(), spans.right) {
+        let x1 = ((right + 2) as i32).min(img.width() as i32);
+        if x1 - x0 >= 8 {
+            for d in 10..=44 {
+                let cy = first - d;
+                if cy < 10 {
+                    break;
+                }
+                let (text, conf) = net.read(&cut(img, x0, x1, cy as f32, H), (x1 - x0) as usize);
+                if text.chars().count() < 3 {
+                    continue;
+                }
+                match header.last_mut() {
+                    Some(h) if h.0 == text => {
+                        if conf > h.1 {
+                            h.1 = conf;
+                            h.2 = cy;
+                        }
+                    }
+                    _ => header.push((text, conf, cy)),
+                }
+            }
+        }
+    }
+    let line = serde_json::json!({
+        "title": board.title,
+        "subtitle": board.subtitle,
+        "rows": rows,
+        "header": header.iter().filter(|h| h.1 >= 0.5).map(|(t, c, cy)| serde_json::json!({
+            "net": t, "conf": (c * 100.0).round() / 100.0, "cy": cy,
+        })).collect::<Vec<_>>(),
+    });
+    let path = std::env::var("NG_TEXT_SHADOW_LOG").unwrap_or_else(|_| "text-shadow.jsonl".into());
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(f, "{line}")
+        });
+}
