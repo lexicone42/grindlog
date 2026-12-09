@@ -1681,8 +1681,11 @@ fn apply_identity(
     // After the race, a run of one of its games on a practice pane is his
     // own game, not practice for the race: filed under the line read under
     // the header ("Any%"; Mega Man 6's full game beside the race's "Beat X4
-    // Password Start" task), under the race still when that line IS the
-    // race's goal, and under `other_category` when no line has read within
+    // Password Start" task) in the goal's own spelling when that line IS the
+    // race's goal ("Any% All O3ses" is "Any% All Bosses"; until 2026-12-09 such
+    // a run stayed under the race, and one grind of Uninvited lay split between
+    // "Big 20 #23" and the "Any%" a damaged read let through), and under
+    // `other_category` when no line has read within
     // the vote's memory. The roster says the race's date; before it, as
     // before.
     //
@@ -1709,9 +1712,7 @@ fn apply_identity(
                 Some(_) => line,
             };
             reading.named_category = match (line, goal) {
-                (Some(l), Some(goal)) if identity::same_category(&l, &goal) => {
-                    reading.named_category.take()
-                }
+                (Some(l), Some(goal)) if identity::same_category(&l, &goal) => Some(goal),
                 (Some(l), _) => Some(l),
                 (None, Some(_)) => Some(cfg.game.other_category.clone()),
                 (None, None) => None,
@@ -5559,7 +5560,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 let decided = match v {
                     Frozen::Finished(final_ms) if final_ms == last_ms => {
                         info!(
-                            "timer frozen at {}: a split row shows it — a finish",
+                            "timer frozen at {}: the rows of its pane bear it out (one shows it, or none is over it) — a finish",
                             format_ms(last_ms)
                         );
                         Event::Finished { final_ms }
@@ -6967,7 +6968,7 @@ mod tests {
     /// sequel the readings agree on printed as a numeral; the category is
     /// the line under the header.
     /// After the race, a run of one of its games on a practice pane is
-    /// filed under the line read under the header; under the race still
+    /// filed under the line read under the header, in the goal's spelling
     /// when that line is the race's goal; under `other_category` when no
     /// line has read; and before the race's date, under the race as before.
     #[test]
@@ -7038,7 +7039,10 @@ mod tests {
         let big20 = Some("Big 20 #23".to_string());
         assert_eq!(case(Some("Any%"), day(10, 1, 20)), big20);
         assert_eq!(case(Some("Any%"), day(10, 21, 17)), Some("Any%".into()));
-        assert_eq!(case(Some("Beat X4 Password Start"), day(10, 21, 17)), big20);
+        assert_eq!(
+            case(Some("Beat X4 Password Start"), day(10, 21, 17)),
+            Some("Beat X4 Password Start".into())
+        );
         // A fragment of the goal is the goal: Pac-Mania's pane reads "Loop".
         assert!(identity::same_category(
             "Loop",
@@ -9226,13 +9230,13 @@ mod known_games_tests {
             ("onster Party", None),
         ]);
         all(&f, 1, "Monster Party / Any%");
-        // Moon Crystal's goal in the race IS "Any%": under the race still.
+        // Moon Crystal's goal in the race IS "Any%": its own line all the same.
         let f = run(&[
             ("Moon Crystal", Some("Any%")),
             ("Moon Crystal", Some("Ary")),
             ("oon Crystal", None),
         ]);
-        all(&f, 1, "Moon Crystal / Big 20 #23");
+        all(&f, 1, "Moon Crystal / Any%");
     }
 }
 

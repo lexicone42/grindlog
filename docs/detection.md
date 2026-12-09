@@ -498,6 +498,10 @@ way (`TitleVote::file_category`), and a line nobody has met, read on fewer
 than three passes, does not displace the line the pane has been reading:
 Moon Crystal's "Any%" came back "Ary", "ott" and "2h" once each on the
 pass a run closed on.
+Since 2026-12-09 that holds when the line is the race's own goal too
+(Uninvited's "Any%", Steel Legion's "Any% All Bosses"): the run is filed
+under the goal's spelling, not under the race, whose category now ends
+with the race day.
 
 A game an Arcathlon lists goes both roads. The event gives its games no
 category, so the roster matcher names Kid Icarus, Fester's Quest,
