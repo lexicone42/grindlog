@@ -409,3 +409,166 @@ pub fn shadow_pass(
             writeln!(f, "{line}")
         });
 }
+
+#[cfg(test)]
+mod tests {
+    /// Scratch for judging the reader before anything uses it: score
+    /// shadow logs of an Arcathlon day against the event's roster, whose
+    /// rows stand in a fixed order, so the truth of a ten-row board is the
+    /// roster by position and nobody's reading.
+    ///
+    ///   NG_TEXT_SHADOW_EVAL="a.jsonl b.jsonl" NG_TEXT_EVENT="#6" cargo test \
+    ///     --release scores_a_shadow_log -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn scores_a_shadow_log() {
+        let (Ok(paths), Ok(event)) = (
+            std::env::var("NG_TEXT_SHADOW_EVAL"),
+            std::env::var("NG_TEXT_EVENT"),
+        ) else {
+            return;
+        };
+        let rosters = crate::roster::Rosters::bundled().unwrap();
+        let e = rosters.event_by_name(&event).expect("event");
+        let truth: Vec<String> = rosters
+            .lineup(e)
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        let want = crate::board::normalise_title(&format!("Arcathlon {event}"));
+        // right, wrong (another name), none
+        let mut tally: std::collections::BTreeMap<&str, [u32; 3]> = Default::default();
+        let mut exact = [0u32; 2];
+        let (mut boards, mut rows_n, mut other) = (0u32, 0u32, 0u32);
+        let mut head = [0u32; 3]; // tesseract, net best, net any
+        let mut wrongs: std::collections::BTreeMap<String, u32> = Default::default();
+        let mut others: std::collections::BTreeMap<String, u32> = Default::default();
+        for path in paths.split_whitespace() {
+            let text = std::fs::read_to_string(path).unwrap();
+            for line in text.lines() {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                let rows = v["rows"].as_array().cloned().unwrap_or_default();
+                let col = |k: &str| -> Vec<Option<String>> {
+                    rows.iter()
+                        .map(|r| r[k].as_str().map(str::to_string).filter(|s| !s.is_empty()))
+                        .collect()
+                };
+                let (tess, net) = (col("tess"), col("net"));
+                let place = |names: &[Option<String>]| -> Vec<Option<String>> {
+                    let reads: Vec<Option<&str>> = names.iter().map(|n| n.as_deref()).collect();
+                    rosters
+                        .assign(Some(e), &reads)
+                        .into_iter()
+                        .map(|n| n.map(str::to_string))
+                        .collect()
+                };
+                let (pt, pn) = (place(&tess), place(&net));
+                let hits = |p: &[Option<String>]| {
+                    p.iter()
+                        .zip(&truth)
+                        .filter(|(a, b)| a.as_deref() == Some(b.as_str()))
+                        .count()
+                };
+                if rows.len() != truth.len() || hits(&pt).max(hits(&pn)) < 5 {
+                    other += 1;
+                    let best = v["header"]
+                        .as_array()
+                        .and_then(|h| {
+                            h.iter().max_by(|a, b| {
+                                a["conf"]
+                                    .as_f64()
+                                    .unwrap_or(0.0)
+                                    .total_cmp(&b["conf"].as_f64().unwrap_or(0.0))
+                            })
+                        })
+                        .map(|h| h["net"].as_str().unwrap_or("").to_string())
+                        .unwrap_or_default();
+                    let key = format!(
+                        "{:?} / {:?} | net {:?}",
+                        v["title"].as_str().unwrap_or(""),
+                        v["subtitle"].as_str().unwrap_or(""),
+                        best
+                    );
+                    *others.entry(key).or_insert(0) += 1;
+                    continue;
+                }
+                boards += 1;
+                let is = |s: &str| crate::board::normalise_title(s) == want;
+                head[0] += u32::from(v["title"].as_str().is_some_and(is));
+                let cands: Vec<(String, f64)> = v["header"]
+                    .as_array()
+                    .map(|h| {
+                        h.iter()
+                            .map(|c| {
+                                (
+                                    c["net"].as_str().unwrap_or("").to_string(),
+                                    c["conf"].as_f64().unwrap_or(0.0),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let best = cands.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+                head[1] += u32::from(best.is_some_and(|b| is(&b.0)));
+                head[2] += u32::from(cands.iter().any(|c| is(&c.0)));
+                for i in 0..truth.len() {
+                    rows_n += 1;
+                    let t = truth[i].as_str();
+                    exact[0] += u32::from(tess[i].as_deref() == Some(t));
+                    exact[1] += u32::from(net[i].as_deref() == Some(t));
+                    let first = pt[i].clone().or(pn[i].clone());
+                    let second = pn[i].clone().or(pt[i].clone());
+                    for (k, p) in [
+                        ("tesseract", &pt[i]),
+                        ("net", &pn[i]),
+                        ("tesseract, else net", &first),
+                        ("net, else tesseract", &second),
+                    ] {
+                        let slot = match p.as_deref() {
+                            Some(n) if n == t => 0,
+                            Some(_) => 1,
+                            None => 2,
+                        };
+                        tally.entry(k).or_default()[slot] += 1;
+                    }
+                    if pn[i].as_deref().is_some_and(|n| n != t) {
+                        let key = format!("{t} <- net {:?} (tesseract {:?})", net[i], tess[i]);
+                        *wrongs.entry(key).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        println!("{boards} boards of {event}, {rows_n} rows; {other} other passes");
+        let pct = |n: u32, d: u32| 100.0 * n as f64 / d.max(1) as f64;
+        println!(
+            "exact as read: tesseract {:.1}%  net {:.1}%",
+            pct(exact[0], rows_n),
+            pct(exact[1], rows_n)
+        );
+        println!("placed on the roster (right / another game / nothing):");
+        for (k, c) in &tally {
+            println!(
+                "  {k:22} {:5.1}%  {:5.2}%  {:5.1}%",
+                pct(c[0], rows_n),
+                pct(c[1], rows_n),
+                pct(c[2], rows_n)
+            );
+        }
+        println!(
+            "header read as the event: tesseract {:.1}%  net's most confident {:.1}%  any net line {:.1}%",
+            pct(head[0], boards),
+            pct(head[1], boards),
+            pct(head[2], boards)
+        );
+        let mut w: Vec<_> = wrongs.into_iter().collect();
+        w.sort_by(|a, b| b.1.cmp(&a.1));
+        for (k, n) in w.iter().take(25) {
+            println!("  wrong x{n}: {k}");
+        }
+        let mut o: Vec<_> = others.into_iter().collect();
+        o.sort_by(|a, b| b.1.cmp(&a.1));
+        for (k, n) in o.iter().take(40) {
+            println!("  other x{n}: {k}");
+        }
+    }
+}
