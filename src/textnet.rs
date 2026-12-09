@@ -319,22 +319,39 @@ pub fn shadow() -> Option<&'static TextWeights> {
 /// One pane pass read both ways, appended to the shadow log: per board row
 /// tesseract's name and the net's reading of the row's name column, and
 /// the distinct things the net read in the band above the first row.
+/// The canvas width the bot's crops are in, told once at startup: the net
+/// reads the stream's own 852x480 pixels, and the canvas is that scaled up.
+static CANVAS_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1920);
+pub fn set_canvas(w: u32) {
+    CANVAS_W.store(w.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn shadow_pass(
     net: &TextWeights,
     img: &GrayImage,
     board: &crate::board::Board,
     spans: &crate::board::NameSpans,
 ) {
+    // Down to the net's pixels: the image, and every coordinate with it.
+    let k = 852.0 / CANVAS_W.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    let small = image::imageops::resize(
+        img,
+        ((img.width() as f32 * k).round() as u32).max(1),
+        ((img.height() as f32 * k).round() as u32).max(1),
+        image::imageops::FilterType::CatmullRom,
+    );
+    let img = &small;
+    let s = |v: i64| v as f32 * k;
     let Some(left) = spans.left else { return };
-    let x0 = (left - 2) as i32;
+    let x0 = (s(left) - 2.0).round() as i32;
     let rows: Vec<serde_json::Value> = board
         .rows
         .iter()
         .zip(&spans.rows)
         .map(|(r, (cy, limit))| {
-            let x1 = (*limit - 2) as i32;
+            let x1 = (s(*limit) - 2.0).round() as i32;
             let (text, conf) = if x1 - x0 >= 8 {
-                net.read(&cut(img, x0, x1, *cy as f32, H), (x1 - x0) as usize)
+                net.read(&cut(img, x0, x1, s(*cy), H), (x1 - x0) as usize)
             } else {
                 (String::new(), 0.0)
             };
@@ -348,16 +365,17 @@ pub fn shadow_pass(
     // The header by reading: every band centre from 10 to 44 px above the
     // first row, across the board's width; runs of the same reading are one
     // line, kept at its most confident.
-    let mut header: Vec<(String, f32, i64)> = Vec::new();
+    let mut header: Vec<(String, f32, f32)> = Vec::new();
     if let (Some((first, _)), Some(right)) = (spans.rows.first(), spans.right) {
-        let x1 = ((right + 2) as i32).min(img.width() as i32);
+        let x1 = ((s(right) + 2.0).round() as i32).min(img.width() as i32);
+        let first = s(*first);
         if x1 - x0 >= 8 {
             for d in 10..=44 {
-                let cy = first - d;
-                if cy < 10 {
+                let cy = first - d as f32;
+                if cy < 10.0 {
                     break;
                 }
-                let (text, conf) = net.read(&cut(img, x0, x1, cy as f32, H), (x1 - x0) as usize);
+                let (text, conf) = net.read(&cut(img, x0, x1, cy, H), (x1 - x0) as usize);
                 if text.chars().count() < 3 {
                     continue;
                 }

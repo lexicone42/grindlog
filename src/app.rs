@@ -3322,6 +3322,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     };
     // Not a buffered writer: a pane pass is a once-a-minute event and the
     // point of the file is to be readable while the bot runs.
+    crate::textnet::set_canvas(cfg.stream.canvas_w);
     let board_log = cfg.debug.board_log.clone();
     if let Some(path) = &board_log {
         std::fs::OpenOptions::new()
