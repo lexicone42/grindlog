@@ -412,6 +412,29 @@ pub fn shadow_pass(
 
 #[cfg(test)]
 mod tests {
+    /// The CTC decode: repeats collapse, blanks separate, the confidence
+    /// is the weakest character's, and the border's stray space is cut.
+    #[test]
+    fn greedy_collapses_repeats_and_drops_blanks() {
+        let p = |k: usize, v: f32| {
+            let mut row = vec![0.0f32; 4];
+            row[k] = v;
+            row
+        };
+        // classes: 0 blank, then ' ', 'a', 'b'
+        let probs = vec![
+            p(1, 0.9),
+            p(2, 0.8),
+            p(2, 0.95),
+            p(0, 0.9),
+            p(2, 0.6),
+            p(3, 0.7),
+        ];
+        let (text, conf) = super::greedy(" ab", &probs);
+        assert_eq!(text, "aab");
+        assert!((conf - 0.6).abs() < 1e-6);
+    }
+
     /// Scratch for judging the reader before anything uses it: score
     /// shadow logs of an Arcathlon day against the event's roster, whose
     /// rows stand in a fixed order, so the truth of a ten-row board is the
@@ -561,12 +584,12 @@ mod tests {
             pct(head[2], boards)
         );
         let mut w: Vec<_> = wrongs.into_iter().collect();
-        w.sort_by(|a, b| b.1.cmp(&a.1));
+        w.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (k, n) in w.iter().take(25) {
             println!("  wrong x{n}: {k}");
         }
         let mut o: Vec<_> = others.into_iter().collect();
-        o.sort_by(|a, b| b.1.cmp(&a.1));
+        o.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (k, n) in o.iter().take(40) {
             println!("  other x{n}: {k}");
         }
