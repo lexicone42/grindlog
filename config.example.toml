@@ -435,7 +435,11 @@ match = ["arcath", "randomized"]
                                   # analyzed frame with ocr text, parsed ms, phase,
                                   # events, locked layout and offset, which reader
                                   # read it (glyph/tess), the retry threshold if
-                                  # any, and split values when read. Great with
+                                  # any, split values when read, and whether the
+                                  # reading reached the state machine ("fed")
+                                  # with what withheld it when not ("held_by":
+                                  # the identity gate, an event board, a
+                                  # marathon board, the board lock). Great with
                                   # source = "vod"/"file". With NG_DUMP_TIMER set,
                                   # timer crops go to calibration/ beside this file
                                   # (the corpus for `glyphs train`; see README)

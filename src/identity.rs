@@ -484,6 +484,16 @@ impl Identity {
         self.tally
     }
 
+    /// How far the convicting passes have gone toward suspending: (passes
+    /// counted since the last acquittal, capped at the threshold; the
+    /// threshold). Read-only, for the log: on 2026-12-15 the one record that
+    /// a pass at 23:42:27 had convicted was a session event, and nothing said
+    /// it was 1 of the 2 that suspend.
+    pub fn conviction(&self) -> (u32, u32) {
+        let need = self.threshold as u32;
+        (self.convicting.min(need), need)
+    }
+
     /// Fold in one pane pass. Returns the new verdict when it changed, so
     /// the caller logs a transition and not a heartbeat.
     pub fn observe(&mut self, r: &Reading) -> Option<bool> {
@@ -2177,6 +2187,34 @@ mod tests {
         assert_eq!(id.observe(&wrong), None);
         assert_eq!(id.observe(&Reading::default()), None);
         assert_eq!(id.observe(&wrong), Some(false));
+    }
+
+    /// The count the log reports: how far toward suspending, capped at the
+    /// threshold so a board that convicts all afternoon is not news on every
+    /// pass, and back to nothing on an acquittal.
+    #[test]
+    fn conviction_reports_the_passes_toward_suspending() {
+        let f = Fingerprint::of(&cfg(), Some(97_080));
+        let wrong = f.read(
+            Some("Die Hard (NES)"),
+            None,
+            &board(Some("28971"), &[Some("Glass"), Some("Gun")]),
+        );
+        let right = f.read(
+            Some("Ninja Gaiden (NES)"),
+            None,
+            &board(Some("97085"), &[Some("Act 1")]),
+        );
+        let mut id = Identity::default();
+        assert_eq!(id.conviction(), (0, 2));
+        id.observe(&wrong);
+        assert_eq!(id.conviction(), (1, 2));
+        id.observe(&wrong);
+        id.observe(&wrong);
+        assert_eq!(id.conviction(), (2, 2), "capped at the threshold");
+        assert!(!id.ok());
+        id.observe(&right);
+        assert_eq!(id.conviction(), (0, 2));
     }
 }
 

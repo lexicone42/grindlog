@@ -1549,6 +1549,201 @@ fn timer_feeds(
     (identity_ok || target || run_named) && !marathon && !board_lock
 }
 
+/// What withholds this frame's timer from the state machine, named: `None`
+/// exactly when `timer_feeds` says it feeds (a test holds the two to each
+/// other). The first hold in force is named, the boards before the gate,
+/// because a board withholds the timer whatever the gate says.
+///
+/// For the observation log's `held_by` and the "recording resumed" line.
+/// On 2026-12-14 the gate resumed at 23:41:28 while an untracked event
+/// board held the timer until 23:53:39; the obs log showed twelve minutes
+/// of clean readings at phase IDLE and said nothing of why, and the board
+/// log's counter went 97571 to 97575 over attempts nobody saw.
+fn feed_hold(
+    identity_ok: bool,
+    target: bool,
+    run_named: bool,
+    marathon: bool,
+    untracked: bool,
+    board_lock: bool,
+) -> Option<&'static str> {
+    if marathon {
+        Some("a marathon board")
+    } else if untracked {
+        Some("an event board")
+    } else if board_lock {
+        Some("the board lock")
+    } else if !(identity_ok || target || run_named) {
+        Some("the identity gate")
+    } else {
+        None
+    }
+}
+
+/// The holds on the timer other than the gate, for the gate's own
+/// "recording resumed" line: what will still withhold the timer once the
+/// gate has let it through.
+fn board_hold(marathon: bool, untracked: bool, board_lock: bool) -> Option<&'static str> {
+    feed_hold(true, false, false, marathon, untracked, board_lock)
+}
+
+/// Header passes running that read as another game before a closing run
+/// with nothing to file it under is dropped (`close_would_fabricate`'s
+/// `foreign_pane`).
+const FOREIGN_PANE_PASSES: u32 = 2;
+
+/// The log line for a change in `pane_other_passes`, or `None` when it did
+/// not change in a way that matters: an increment up to the threshold, and
+/// a clear from a standing count. Past the threshold the count still rises
+/// but decides nothing new, so a foreign pane all afternoon says so once.
+///
+/// Until 2026-12-16 the count was never logged. On 2026-12-15 an 11:43.92
+/// Ninja Gaiden finish was dropped at 23:52:27 because "Any% Boy" (his
+/// category line read as the title, 23:47:32) and "sss NES) we" (23:50:37)
+/// had each counted as another game's header, across null-title passes
+/// that neither count nor clear; the log showed the first and nothing said
+/// it was 1 of 2.
+fn other_passes_note(
+    before: u32,
+    after: u32,
+    title: Option<&str>,
+    gate_ok: bool,
+) -> Option<String> {
+    if after > before && after <= FOREIGN_PANE_PASSES {
+        Some(format!(
+            "layout header {:?} reads as another game: {after}/{FOREIGN_PANE_PASSES} toward dropping a closing run nothing names (gate {})",
+            title.unwrap_or(""),
+            if gate_ok { "clear" } else { "convicted" }
+        ))
+    } else if after == 0 && before > 0 {
+        Some(format!(
+            "layout header {:?} reads as the tracked game; the other-game count ({before}) is cleared",
+            title.unwrap_or("")
+        ))
+    } else {
+        None
+    }
+}
+
+/// Why a run was dropped rather than written: which input of
+/// `close_would_fabricate` fired, or which board took the timer from it.
+///
+/// Until 2026-12-16 every drop at the close was recorded as "gate
+/// convicted, board unnamed" whichever input fired. On 2026-12-15 the gate
+/// had not convicted (one convicting pass at 23:42:27, none after) and the
+/// 11:43.92 finish dropped at 23:52:27 went for `foreign_pane`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropCause {
+    /// The gate convicted while the run was open and nothing named the board.
+    Orphaned,
+    /// The gate stands convicted and nothing names the board.
+    GateConvicted,
+    /// No pass has acquitted the pane this session yet.
+    GateNotYetClear,
+    /// The header read as another game on passes running; the gate may be clear.
+    ForeignPane { passes: u32 },
+    /// An event board nobody tracks took the timer while the run was open.
+    EventBoard,
+    /// A marathon tracked by its rows took the timer while the run was open.
+    Marathon,
+}
+
+impl DropCause {
+    /// The cause at the close, in `close_would_fabricate`'s order: orphaned
+    /// first, then the gate, then the foreign header. Only meaningful when
+    /// that function said to drop.
+    fn at_close(gate_ok: bool, gate_cleared_once: bool, other_passes: u32, orphaned: bool) -> Self {
+        if orphaned {
+            DropCause::Orphaned
+        } else if !gate_ok {
+            DropCause::GateConvicted
+        } else if !gate_cleared_once {
+            DropCause::GateNotYetClear
+        } else {
+            DropCause::ForeignPane {
+                passes: other_passes,
+            }
+        }
+    }
+
+    /// The machine-readable label (`cause=` in the DROPPED detail).
+    fn label(&self) -> &'static str {
+        match self {
+            DropCause::Orphaned => "orphaned",
+            DropCause::GateConvicted => "gate-convicted",
+            DropCause::GateNotYetClear => "gate-not-yet-clear",
+            DropCause::ForeignPane { .. } => "foreign-pane",
+            DropCause::EventBoard => "event-board",
+            DropCause::Marathon => "marathon",
+        }
+    }
+
+    /// The same, said for a person reading the log.
+    fn describe(&self) -> String {
+        match self {
+            DropCause::Orphaned => {
+                "the gate convicted the board while the run was open and nothing named it".into()
+            }
+            DropCause::GateConvicted => "the gate stands convicted and nothing names the board".into(),
+            DropCause::GateNotYetClear => {
+                "no pass has acquitted the pane this session and nothing names it".into()
+            }
+            DropCause::ForeignPane { passes } => format!(
+                "the header read as another game on {passes} passes running (the gate did not convict) and nothing names it"
+            ),
+            DropCause::EventBoard => "an event board nobody tracks took the timer".into(),
+            DropCause::Marathon => "a marathon board tracked by its rows took the timer".into(),
+        }
+    }
+}
+
+/// What a dropped run was, as `key=value` pairs: how it would have closed
+/// (a finish or a reset, and at what time), or the timer it was dropped at
+/// when nothing closed it; the bot's attempt number, the LiveSplit counter
+/// it carried (or the last one read within two minutes, marked so), and the
+/// splits it had. A drop used to record none of this, and the 12-15 finish
+/// was found only by joining the transitions table to the obs log by time.
+fn drop_facts(
+    ev: Option<&Event>,
+    open_ms: Option<i64>,
+    run: &CurrentRun,
+    counter_seen: Option<i64>,
+) -> String {
+    let mut parts = Vec::new();
+    match ev {
+        Some(Event::Finished { final_ms }) => parts.push(format!(
+            "finish final_ms={final_ms} ({})",
+            format_ms(*final_ms)
+        )),
+        Some(Event::Reset { last_ms, reason }) => parts.push(format!(
+            "reset last_ms={last_ms} ({}) reason={}",
+            format_ms(*last_ms),
+            reason.as_str()
+        )),
+        _ => match open_ms {
+            Some(ms) => parts.push(format!("open timer_ms={ms} ({})", format_ms(ms))),
+            None => parts.push("open timer unknown".to_string()),
+        },
+    }
+    parts.push(format!("attempt=#{}", run.attempt_number));
+    match (run.ls_attempt, counter_seen) {
+        (Some(n), _) => parts.push(format!("ls_attempt={n}")),
+        (None, Some(n)) => parts.push(format!("counter_seen={n}")),
+        (None, None) => {}
+    }
+    parts.push(format!("splits={}", run.splits.len()));
+    parts.join(" ")
+}
+
+/// The DROPPED transition's detail. The old fixed text stays first, so a
+/// query for it still finds every drop; the cause and the facts follow.
+fn drop_detail(cause: DropCause, facts: &str) -> String {
+    format!(
+        "gate convicted, board unnamed; cause={} {facts}",
+        cause.label()
+    )
+}
+
 /// The games a damaged header may be read as under `follow_title = "any"`:
 /// the rosters, the curated list, the `[[games]]` boards (which a reading
 /// is refused as) and the database's well-evidenced names. See `known`.
@@ -1582,6 +1777,7 @@ fn apply_identity(
     seen_shapes: &mut std::collections::HashSet<String>,
     health: &mut db::SessionHealth,
     at_ms: i64,
+    held: Option<&'static str>,
 ) -> bool {
     let title = board_read.title.as_deref().or(readings.game.as_deref());
     let category = board_read
@@ -1726,10 +1922,14 @@ fn apply_identity(
             !board::title_is_fragment_of(t, &cfg.game.name)
                 && !identity::looks_like_tracked_name(t, cfg)
         });
+    let other_before = *other_passes;
     if header_other {
         *other_passes += 1;
     } else if reading.for_it.contains(&identity::Signal::Header) {
         *other_passes = 0;
+    }
+    if let Some(note) = other_passes_note(other_before, *other_passes, title, id.ok()) {
+        info!("{note}");
     }
     // A change of title is a change of what it says, not of how tesseract
     // spelled it this minute: "(NES" and "(NES)" flipping every read filled
@@ -1812,7 +2012,8 @@ fn apply_identity(
         health.event(at_ms, "identity", shape.clone());
         seen_shapes.insert(shape.clone());
     }
-    if last_shape.as_deref() != Some(shape.as_str()) {
+    let shape_changed = last_shape.as_deref() != Some(shape.as_str());
+    if shape_changed {
         // The log keeps the timeline the events no longer carry.
         if verdict == identity::Verdict::Undecided {
             info!(
@@ -1820,12 +2021,29 @@ fn apply_identity(
                 title.unwrap_or("an unreadable board"),
                 reading.describe()
             );
-        } else {
+        } else if verdict != identity::Verdict::Convicting {
             debug!("layout identity {shape} on {title:?}");
         }
         *last_shape = Some(shape);
     }
+    let conviction_before = id.conviction();
     let changed = id.observe(&reading);
+    // A convicting pass is one of the two that suspend, and until
+    // 2026-12-16 it was logged at debug: the pass at 23:42:27 on 12-15 that
+    // convicted "NES) NN" left a session event and nothing in live.log.
+    // Said at info when its evidence changes shape or the count moves (the
+    // count is capped at the threshold, so a board convicting all afternoon
+    // says so once).
+    if verdict == identity::Verdict::Convicting
+        && (shape_changed || id.conviction() != conviction_before)
+    {
+        let (n, need) = id.conviction();
+        info!(
+            "layout identity convicting on {:?}: {} — {n}/{need} toward suspending",
+            title.unwrap_or("an unreadable board"),
+            reading.describe()
+        );
+    }
     // Where a run would go if one closed now. Only under `track`, only when
     // the board NAMES a game we hold a roster for, and only once the gate
     // has actually convicted — a damaged reading of Ninja Gaiden names
@@ -1863,9 +2081,17 @@ fn apply_identity(
     };
     let what = title.unwrap_or("another game");
     if ok {
+        // The gate is one of the holds on the timer, not all of them
+        // (`feed_hold`): on 2026-12-14 this line said "recording resumed" at
+        // 23:41:28 and an untracked event board went on withholding every
+        // frame until 23:53:39, with nothing in between saying why. The hold
+        // named is the one standing before this pass; a board let go by the
+        // same pass says so on the next line ("event board gone").
         info!(
-            "layout is timing {:?} again; recording resumed",
-            cfg.game.name
+            "layout is timing {:?} again; recording resumed{}",
+            cfg.game.name,
+            held.map(|h| format!(" as far as the gate goes; the timer is still held by {h}"))
+                .unwrap_or_default()
         );
         health.event(at_ms, "resumed", what.to_string());
         vote.clear();
@@ -3425,12 +3651,35 @@ pub async fn run(cfg: Config) -> Result<()> {
                     };
                     if close_would_fabricate(
                         pane_identity.ok() && pane_identity.tally().clear > 0,
-                        pane_other_passes >= 2,
+                        pane_other_passes >= FOREIGN_PANE_PASSES,
                         current.as_ref().is_some_and(|c| c.orphaned),
                         current.as_ref().and_then(|c| c.foreign.as_ref()),
                         &ev,
                     ) {
-                        warn!("dropping the run open at stream end: the gate had convicted the board and nothing names it");
+                        // What was dropped and why, after the old text
+                        // (kept first for anything that greps it). No
+                        // transition here, as before: the log line only.
+                        let cause = DropCause::at_close(
+                            pane_identity.ok(),
+                            pane_identity.tally().clear > 0,
+                            pane_other_passes,
+                            current.as_ref().is_some_and(|c| c.orphaned),
+                        );
+                        let facts = current.as_ref().map(|run| {
+                            drop_facts(
+                                Some(&ev),
+                                None,
+                                run,
+                                last_counter_seen
+                                    .filter(|&(_, at)| last_t - at <= 120_000)
+                                    .map(|(v, _)| v),
+                            )
+                        });
+                        warn!(
+                            "dropping the run open at stream end: the gate had convicted the board and nothing names it; cause: {}; {}",
+                            cause.describe(),
+                            facts.unwrap_or_default()
+                        );
                         current = None;
                     } else if let Err(e) = handle_event(
                         &pool,
@@ -4378,6 +4627,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 &mut pane_identity_seen,
                                 &mut health,
                                 at_ms,
+                                board_hold(marathon_active, untracked.in_force(), lock.is_board()),
                             );
                             shadow_board(
                                 &board,
@@ -4784,15 +5034,26 @@ pub async fn run(cfg: Config) -> Result<()> {
         // minute late, with the run's death filed at the last reading before
         // the pass. Nothing starts on that account: a new run still needs the
         // pane's standing verdict or a named target.
-        let obs = if timer_feeds(
+        let run_named = current
+            .as_ref()
+            .is_some_and(|c| c.foreign.is_some() && !c.orphaned);
+        let fed = timer_feeds(
             pane_identity.ok(),
             foreign_target.is_some(),
-            current
-                .as_ref()
-                .is_some_and(|c| c.foreign.is_some() && !c.orphaned),
+            run_named,
             marathon_active || untracked.in_force(),
             lock.is_board(),
-        ) {
+        );
+        // The same inputs, named, for the observation log (`held_by`).
+        let held_by = feed_hold(
+            pane_identity.ok(),
+            foreign_target.is_some(),
+            run_named,
+            marathon_active,
+            untracked.in_force(),
+            lock.is_board(),
+        );
+        let obs = if fed {
             parsed.map(Obs::Time).unwrap_or(Obs::Illegible)
         } else {
             Obs::Illegible
@@ -4882,6 +5143,32 @@ pub async fn run(cfg: Config) -> Result<()> {
         // The same on an event board nobody tracks (`marathon::sighting`):
         // the timer is its total there too, and nothing on it is a run.
         let mut events = if marathon_active || untracked.in_force() {
+            // Said once, on the frame the run is let go (it is `None`
+            // after): until 2026-12-16 this drop left no line and no
+            // transition at all. The log line only, as the review asked;
+            // the run is the tail of an attempt from before the board.
+            if let Some(run) = current.as_ref() {
+                let cause = if marathon_active {
+                    DropCause::Marathon
+                } else {
+                    DropCause::EventBoard
+                };
+                let closing = events
+                    .iter()
+                    .find(|e| matches!(e, Event::Reset { .. } | Event::Finished { .. }));
+                let facts = drop_facts(
+                    closing,
+                    tracker.smoothed_now(t),
+                    run,
+                    last_counter_seen
+                        .filter(|&(_, at)| t - at <= 120_000)
+                        .map(|(v, _)| v),
+                );
+                warn!(
+                    "dropping the run open when the board took the timer: cause: {}; {facts}",
+                    cause.describe()
+                );
+            }
             current = None;
             Vec::new()
         } else {
@@ -5001,6 +5288,10 @@ pub async fn run(cfg: Config) -> Result<()> {
                 "static": frame_static,
                 "retry": retry_thr,
                 "reader": reader_used,
+                // Whether this frame's reading reached the state machine, and
+                // if not, what withheld it (`feed_hold`). New keys only.
+                "fed": fed,
+                "held_by": held_by,
             });
             if let Some(v) = &splits_values {
                 line["splits"] = serde_json::json!(v);
@@ -5240,6 +5531,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         &mut pane_identity_seen,
                         &mut health,
                         at_ms,
+                        board_hold(marathon_active, untracked.in_force(), lock.is_board()),
                     );
                     // A layout that explains the timer and whose pane names
                     // nothing three passes running is let go, so the probe's
@@ -5715,7 +6007,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             // See `close_would_fabricate`.
             let would_drop = close_would_fabricate(
                 pane_identity.ok() && pane_identity.tally().clear > 0,
-                pane_other_passes >= 2,
+                pane_other_passes >= FOREIGN_PANE_PASSES,
                 current.as_ref().is_some_and(|c| c.orphaned),
                 current
                     .as_ref()
@@ -5736,10 +6028,32 @@ pub async fn run(cfg: Config) -> Result<()> {
                 continue;
             }
             if would_drop {
+                // The old wording first, for anything that greps it; then
+                // which input fired and what the run was.
+                let cause = DropCause::at_close(
+                    pane_identity.ok(),
+                    pane_identity.tally().clear > 0,
+                    pane_other_passes,
+                    current.as_ref().is_some_and(|c| c.orphaned),
+                );
+                let facts = current
+                    .as_ref()
+                    .map(|run| {
+                        drop_facts(
+                            Some(&ev),
+                            None,
+                            run,
+                            last_counter_seen
+                                .filter(|&(_, at)| t - at <= 120_000)
+                                .map(|(v, _)| v),
+                        )
+                    })
+                    .unwrap_or_else(|| "no run open".to_string());
                 warn!(
                     "dropping a run closing on a board the gate could not name: \
-                     not {:?}, and nothing to file it under",
-                    cfg.game.name
+                     not {:?}, and nothing to file it under; cause: {}; {facts}",
+                    cfg.game.name,
+                    cause.describe()
                 );
                 if let Err(e) = db::log_transition(
                     &pool,
@@ -5748,7 +6062,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     "DROPPED",
                     &cfg.game.name,
                     &cfg.game.category,
-                    "gate convicted, board unnamed",
+                    &drop_detail(cause, &facts),
                 )
                 .await
                 {
@@ -6886,6 +7200,7 @@ mod tests {
             &mut Default::default(),
             health,
             0,
+            None,
         );
         id.ok()
     }
@@ -6957,6 +7272,7 @@ mod tests {
             &mut Default::default(),
             &mut db::SessionHealth::default(),
             0,
+            None,
         );
         foreign.as_ref().map(|f| f.game.clone())
     }
@@ -7024,6 +7340,7 @@ mod tests {
                 &mut Default::default(),
                 &mut db::SessionHealth::default(),
                 at_ms,
+                None,
             );
             foreign.as_ref().map(|f| f.category.clone())
         };
@@ -7857,6 +8174,141 @@ mod tests {
             "a board named after the run began does not take it"
         );
         assert_eq!(n("Ninja Gaiden (NES)", "Any%").await, 1, "no target at all");
+    }
+
+    /// `feed_hold` names a hold exactly when `timer_feeds` withholds, over
+    /// every combination of the inputs (the boards split in two for the
+    /// name), and a board is named before the gate: the 2026-12-14 hold was
+    /// an event board standing after the gate had resumed.
+    #[test]
+    fn the_named_hold_agrees_with_the_feed() {
+        for bits in 0u32..64 {
+            let b = |i: u32| bits & (1 << i) != 0;
+            let (ok, target, named, marathon, untracked, lock) =
+                (b(0), b(1), b(2), b(3), b(4), b(5));
+            let fed = timer_feeds(ok, target, named, marathon || untracked, lock);
+            let held = feed_hold(ok, target, named, marathon, untracked, lock);
+            assert_eq!(fed, held.is_none(), "inputs {bits:06b}: held {held:?}");
+        }
+        assert_eq!(
+            feed_hold(true, false, false, false, true, false),
+            Some("an event board")
+        );
+        assert_eq!(
+            feed_hold(false, false, false, false, true, false),
+            Some("an event board"),
+            "the board before the gate"
+        );
+        assert_eq!(
+            feed_hold(false, false, false, false, false, false),
+            Some("the identity gate")
+        );
+        assert_eq!(board_hold(false, false, false), None);
+        assert_eq!(board_hold(true, true, true), Some("a marathon board"));
+        assert_eq!(board_hold(false, false, true), Some("the board lock"));
+    }
+
+    /// The other-game count is said when it moves toward the drop and when
+    /// it clears, not on every pass of a foreign pane past the threshold, and
+    /// not on a pass that leaves it standing (a null title).
+    #[test]
+    fn the_other_game_count_is_said_on_change_only() {
+        let one = other_passes_note(0, 1, Some("Any% Boy"), true).expect("1/2");
+        assert!(one.contains("\"Any% Boy\""), "{one}");
+        assert!(one.contains("1/2 toward dropping"), "{one}");
+        assert!(one.contains("gate clear"), "{one}");
+        let two = other_passes_note(1, 2, Some("sss NES) we"), true).expect("2/2");
+        assert!(two.contains("2/2"), "{two}");
+        assert_eq!(other_passes_note(2, 3, Some("Die Hard"), false), None);
+        assert_eq!(other_passes_note(1, 1, None, true), None, "null title");
+        let cleared = other_passes_note(2, 0, Some("Ninja Gaiden (NES)"), true).expect("clear");
+        assert!(cleared.contains("cleared"), "{cleared}");
+        assert_eq!(
+            other_passes_note(0, 0, Some("Ninja Gaiden (NES)"), true),
+            None
+        );
+    }
+
+    /// A drop says which input fired and what the run was. The 2026-12-15
+    /// 23:52:27 drop, as it should have been recorded: the gate clear, the
+    /// header read as another game twice, an 11:43.92 finish with five
+    /// splits and his counter on it. The old detail text stays first.
+    #[test]
+    fn a_drop_records_its_cause_and_the_run() {
+        // `close_would_fabricate`'s order: orphaned, then the gate, then the
+        // foreign header.
+        assert_eq!(
+            DropCause::at_close(true, true, 2, true),
+            DropCause::Orphaned
+        );
+        assert_eq!(
+            DropCause::at_close(false, true, 2, false),
+            DropCause::GateConvicted
+        );
+        assert_eq!(
+            DropCause::at_close(true, false, 0, false),
+            DropCause::GateNotYetClear
+        );
+        assert_eq!(
+            DropCause::at_close(true, true, 2, false),
+            DropCause::ForeignPane { passes: 2 }
+        );
+        assert!(DropCause::ForeignPane { passes: 2 }
+            .describe()
+            .contains("did not convict"));
+
+        let split = |i: usize| crate::splits::RecordedSplit {
+            act_index: i,
+            act_name: format!("Act {}", i + 1),
+            cumulative_ms: 100_000 * (i as i64 + 1),
+        };
+        let run = CurrentRun {
+            game: "Ninja Gaiden (NES)".into(),
+            category: "Any%".into(),
+            attempt_number: 3617,
+            started_unix_ms: 1_000_000,
+            session_id: Some(359),
+            ls_attempt: Some(97_581),
+            ls_attempt_for: None,
+            splits: (0..5).map(split).collect(),
+            foreign: None,
+            orphaned: false,
+        };
+        let finish = Event::Finished { final_ms: 703_920 };
+        let facts = drop_facts(Some(&finish), None, &run, Some(97_580));
+        assert_eq!(
+            facts,
+            "finish final_ms=703920 (11:43.9) attempt=#3617 ls_attempt=97581 splits=5"
+        );
+        let detail = drop_detail(DropCause::ForeignPane { passes: 2 }, &facts);
+        assert!(
+            detail.starts_with("gate convicted, board unnamed;"),
+            "{detail}"
+        );
+        assert!(
+            detail.contains("cause=foreign-pane finish final_ms=703920"),
+            "{detail}"
+        );
+
+        // A reset says its reason; no counter on the run falls back to the
+        // last one read, marked as such; a run let go open says its timer.
+        let bare = CurrentRun {
+            ls_attempt: None,
+            splits: Vec::new(),
+            ..run
+        };
+        let reset = Event::Reset {
+            last_ms: 90_000,
+            reason: crate::state::ResetReason::Disappeared,
+        };
+        assert_eq!(
+            drop_facts(Some(&reset), None, &bare, Some(97_571)),
+            "reset last_ms=90000 (1:30.0) reason=disappeared attempt=#3617 counter_seen=97571 splits=0"
+        );
+        assert_eq!(
+            drop_facts(None, Some(629_000), &bare, None),
+            "open timer_ms=629000 (10:29.0) attempt=#3617 splits=0"
+        );
     }
 
     /// The four corners of the rule. Convicted with nothing to file under
@@ -9023,6 +9475,7 @@ mod known_games_tests {
                 &mut Default::default(),
                 &mut db::SessionHealth::default(),
                 t0 + i as i64 * 60_000,
+                None,
             );
             filed.push(
                 foreign
