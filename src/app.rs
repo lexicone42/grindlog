@@ -3010,6 +3010,65 @@ pub async fn load_game(pool: &sqlx::SqlitePool, cfg: &Config) -> Result<(String,
     Ok((game, category))
 }
 
+/// The reader and cost counters the session-close line reports, reset when
+/// a session opens. Until 2026-12-16 they were declared once per process and
+/// never reset, so every close line after the first reported the bot's
+/// lifetime totals: sessions #353-#359 of one process (pid 380992) read cnn
+/// 1893, 6313, 12678, 14216, 17493 and "skipped" 30891 on a 12044-frame
+/// session, and `scripts/daily-summary.sh`, which sums the glyph pair over
+/// the day's close lines, reported those totals as the day's.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct SessionCounters {
+    ocr_skipped: u64,
+    cnn_hits: u64,
+    cnn_declines: u64,
+    glyph_hits: u64,
+    glyph_declines: u64,
+    /// `ocr::tesseract_calls()` when the session opened: the engine's count
+    /// is per process, the line's per session.
+    tesseract_base: u64,
+    /// Wall time spent in the probing branch (no lock held, the frame not
+    /// skipped as static): the candidates, the board probe and the work of
+    /// granting a lock. What the review of the Arcathlon days (2026-12-16)
+    /// needed and could only infer from obs timestamps.
+    probing: std::time::Duration,
+}
+
+impl SessionCounters {
+    fn opened(tesseract_now: u64) -> Self {
+        Self {
+            tesseract_base: tesseract_now,
+            ..Self::default()
+        }
+    }
+}
+
+/// The session-close line. Its wording up to the identity tally is what
+/// `scripts/daily-summary.sh` greps ("glyph reader N read / M declined"), so
+/// the counters added on 2026-12-16 go after it rather than among the rest.
+fn session_close_line(
+    id: i64,
+    health: &db::SessionHealth,
+    c: &SessionCounters,
+    tesseract_now: u64,
+    identity: &str,
+) -> String {
+    format!(
+        "session #{id} closed ({} of {} frames read, {} layout events, {} OCR passes skipped as static, cnn reader {} read / {} declined, glyph reader {} read / {} declined; identity {}; {} tesseract calls, {} s probing)",
+        health.parsed,
+        health.frames,
+        health.events.len(),
+        c.ocr_skipped,
+        c.cnn_hits,
+        c.cnn_declines,
+        c.glyph_hits,
+        c.glyph_declines,
+        identity,
+        tesseract_now.saturating_sub(c.tesseract_base),
+        c.probing.as_secs(),
+    )
+}
+
 pub async fn run(cfg: Config) -> Result<()> {
     let pool = db::open(&cfg.database.path)
         .await
@@ -3267,15 +3326,15 @@ pub async fn run(cfg: Config) -> Result<()> {
     // and a fully static union skips the probe entirely.
     let mut prev_bright: Option<GrayImage> = None;
     let mut last_text = String::new();
-    let mut ocr_skipped: u64 = 0;
+    // Static skips, reader hits and declines, tesseract calls and probing
+    // time for the open session (see `SessionCounters`).
+    let mut session_counts = SessionCounters::opened(ocr::tesseract_calls());
     // Wall time of the timer read path per non-static frame, reported every
     // 600 frames when NG_TIMING is set (a replay is the place to read it).
     let (mut frame_cost_ns, mut frame_cost_n) = (0u128, 0u32);
-    // Frames the glyph reader read, and frames it left to tesseract; the
-    // window pair is reset every few hundred frames to notice a theme or
-    // font the templates do not cover.
-    let (mut glyph_hits, mut glyph_declines) = (0u64, 0u64);
-    let (mut cnn_hits, mut cnn_declines) = (0u64, 0u64);
+    // Frames the glyph reader read, and frames it left to tesseract, over a
+    // window reset every few hundred frames to notice a theme or font the
+    // templates do not cover (the session's totals are in `session_counts`).
     let (mut glyph_win_hits, mut glyph_win_declines) = (0u64, 0u64);
     // Consecutive probe frames skipped as static; capped so a frozen timer
     // is still found.
@@ -3757,16 +3816,14 @@ pub async fn run(cfg: Config) -> Result<()> {
                         warn!("failed to close session {id}: {e:#}");
                     } else {
                         info!(
-                            "session #{id} closed ({} of {} frames read, {} layout events, {} OCR passes skipped as static, cnn reader {} read / {} declined, glyph reader {} read / {} declined; identity {})",
-                            health.parsed,
-                            health.frames,
-                            health.events.len(),
-                            ocr_skipped,
-                            cnn_hits,
-                            cnn_declines,
-                            glyph_hits,
-                            glyph_declines,
-                            pane_identity.tally().describe()
+                            "{}",
+                            session_close_line(
+                                id,
+                                &health,
+                                &session_counts,
+                                ocr::tesseract_calls(),
+                                &pane_identity.tally().describe(),
+                            )
                         );
                     }
                 }
@@ -3817,7 +3874,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 // Same pixels as last frame: same reading, no OCR.
                 text = last_text.clone();
                 frame_static = true;
-                ocr_skipped += 1;
+                session_counts.ocr_skipped += 1;
             } else {
                 let g = image::imageops::crop_imm(&union_bright, r.0, r.1, r.2, r.3).to_image();
                 // The learned reader takes the luma crop, as it was trained
@@ -3870,9 +3927,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                     .filter(|rd| parse_timer_text(&rd.text).is_some());
                 if cnn_reader.is_some() {
                     if cnn_hit.is_some() {
-                        cnn_hits += 1;
+                        session_counts.cnn_hits += 1;
                     } else {
-                        cnn_declines += 1;
+                        session_counts.cnn_declines += 1;
                     }
                 }
                 // Which of the geometry-free reader and the glyph templates reads
@@ -3910,10 +3967,10 @@ pub async fn run(cfg: Config) -> Result<()> {
                 };
                 if glyph_reader.is_some() && cnn_hit.is_none() && any_hit.is_none() {
                     if glyph_hit.is_some() {
-                        glyph_hits += 1;
+                        session_counts.glyph_hits += 1;
                         glyph_win_hits += 1;
                     } else {
-                        glyph_declines += 1;
+                        session_counts.glyph_declines += 1;
                         glyph_win_declines += 1;
                     }
                     if glyph_win_hits + glyph_win_declines >= 600 {
@@ -4091,9 +4148,10 @@ pub async fn run(cfg: Config) -> Result<()> {
             // found, so the probe runs at least every fourth frame, and every
             // frame while a run is in progress.
             frame_static = true;
-            ocr_skipped += 1;
+            session_counts.ocr_skipped += 1;
             static_probe_skips += 1;
         } else {
+            let probe_t0 = Instant::now();
             static_probe_skips = 0;
             let mut to_read: Vec<usize> = Vec::new();
             for (ci, c) in cands.iter().enumerate() {
@@ -4808,6 +4866,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     c.last = None;
                 }
             }
+            session_counts.probing += probe_t0.elapsed();
         }
         prev_bright = if ocr_failed {
             None
@@ -5117,6 +5176,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                     }
                     session_id = Some(id);
                     health = db::SessionHealth::default();
+                    // The close line's counters are this session's, like the
+                    // health beside them (see `SessionCounters`).
+                    session_counts = SessionCounters::opened(ocr::tesseract_calls());
                     last_health_flush_t = t;
                 }
                 Err(e) => warn!("failed to open session: {e:#}"),
@@ -5203,7 +5265,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 let values = if unchanged {
                     // Column unchanged since the last read: same values, no
                     // OCR — the tracker still gets its confirmation.
-                    ocr_skipped += 1;
+                    session_counts.ocr_skipped += 1;
                     last_splits_values.clone()
                 } else {
                     let v = read_splits_rows(
@@ -6997,6 +7059,50 @@ async fn handle_event(
 mod tests {
     use super::*;
     use crate::config::LayoutSearchCfg;
+
+    /// The close line keeps the wording `scripts/daily-summary.sh` greps,
+    /// reports a session's counters from where they were reset rather than
+    /// the process's totals, and carries the tesseract calls and probing
+    /// seconds after the identity tally.
+    #[test]
+    fn the_session_close_line_counts_from_the_session_open() {
+        let health = db::SessionHealth {
+            frames: 30281,
+            parsed: 8330,
+            events: vec![serde_json::json!({}); 3],
+            ..Default::default()
+        };
+        // A process that had already made 5000 tesseract calls opens a
+        // session, which then makes 1234 more.
+        let mut c = SessionCounters::opened(5000);
+        c.ocr_skipped = 17;
+        c.cnn_hits = 3277;
+        c.cnn_declines = 977;
+        c.glyph_hits = 900;
+        c.glyph_declines = 77;
+        c.probing = std::time::Duration::from_millis(3_725_900);
+        let line = session_close_line(359, &health, &c, 6234, "466 clear, 238 convicting");
+        assert_eq!(
+            line,
+            "session #359 closed (8330 of 30281 frames read, 3 layout events, 17 OCR passes skipped as static, cnn reader 3277 read / 977 declined, glyph reader 900 read / 77 declined; identity 466 clear, 238 convicting; 1234 tesseract calls, 3725 s probing)"
+        );
+        // daily-summary.sh: `grep -oE 'glyph reader [0-9]+ read / [0-9]+ declined'`.
+        assert!(line.contains("glyph reader 900 read / 77 declined;"));
+        // A reset session starts from nothing but the engine's running count.
+        let reopened = SessionCounters::opened(6234);
+        assert_eq!(
+            reopened,
+            SessionCounters {
+                tesseract_base: 6234,
+                ..Default::default()
+            }
+        );
+        assert!(
+            session_close_line(360, &db::SessionHealth::default(), &reopened, 6234, "").ends_with(
+                "glyph reader 0 read / 0 declined; identity ; 0 tesseract calls, 0 s probing)"
+            )
+        );
+    }
     /// The pane rectangle keeps a line of headroom above its highest crop:
     /// the header lives there, and a measurement that places the rows a
     /// line low must not pull the top edge down over it.

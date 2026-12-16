@@ -118,6 +118,20 @@ scripts `curl`, `jq` and `flock`, and `deploy-site.sh` the AWS CLI.
   do not cover what is on screen, a new theme or font; tesseract is reading
   those frames at roughly fifty times the cost. Retrain as described under
   *Reading the timer with templates*.
+- `session #N closed (...)` is the session's summary: frames read, layout
+  events, OCR passes skipped as static, the cnn and glyph readers' read /
+  declined, the identity tally, and then the tesseract calls made and the
+  whole seconds spent probing with no lock held (the candidates, the board
+  probe and the work of granting a lock; static frames skipped while
+  probing are not in it). From 2026-12-16 the skipped, cnn and glyph
+  counts are per session, reset when a session opens; before that they
+  were the process's running totals, so close lines (and the glyph reader
+  line of `scripts/daily-summary.sh`, which sums them over the day) from a
+  bot that had been up for days overstate them, and expect a step down in
+  `logs/summary.log` from that day. The identity tally in the same line is
+  still the process's (the gate lives as long as the bot). A session the
+  supervisor SIGTERMs, or a replay that runs out of input, closes without
+  this line.
 - Sessions record capture health; the site shows each day as `N of his M
   attempts captured` (M is the span of his own run counter) and flags a day
   (red dot on its chip, red "capture" word) under 85%, or, with no run
