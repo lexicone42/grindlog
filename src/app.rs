@@ -496,6 +496,40 @@ impl Ink {
     }
 }
 
+/// A probe candidate's preprocessed (upscaled, thresholded) crop, built on
+/// first use. The probe used to build it, and its PNG, for every candidate
+/// of every probe frame (about 17 a frame), though only tesseract (the PNG)
+/// and the ink measure of a reading that parsed (the image) ever look at it;
+/// cnn, the geometry-free reader and the glyph reader take the raw crop.
+/// (2026-12-16, review of the 1.0-1.4 s probe frame.) What it builds is
+/// exactly what was built before, from the same crop and settings, so every
+/// reading and ink measure is unchanged; only the candidates that need
+/// neither skip the work.
+struct LazyProc<'a> {
+    crop: &'a GrayImage,
+    pre: &'a ocr::PreprocessCfg,
+    proc: std::cell::OnceCell<GrayImage>,
+}
+
+impl<'a> LazyProc<'a> {
+    fn new(crop: &'a GrayImage, pre: &'a ocr::PreprocessCfg) -> Self {
+        Self {
+            crop,
+            pre,
+            proc: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &GrayImage {
+        self.proc
+            .get_or_init(|| ocr::preprocess(self.crop, self.pre))
+    }
+
+    fn png(&self) -> Result<Vec<u8>> {
+        ocr::to_png(self.get())
+    }
+}
+
 #[cfg(test)]
 fn ink_anchor(proc: &GrayImage, bbox: Option<R>, upscale: u32) -> Option<(i32, i32)> {
     ink_extent(proc, bbox.map(|b| b.0), upscale).map(|e| (e.right, e.cy()))
@@ -3868,11 +3902,6 @@ pub async fn run(cfg: Config) -> Result<()> {
         // OCR the timer. When locked, only the active position is read; while
         // probing, candidate positions are read too and the first to parse
         // consistently on five looks becomes the active position.
-        let read_timer = |img: &GrayImage, r: (u32, u32, u32, u32)| {
-            let g = image::imageops::crop_imm(img, r.0, r.1, r.2, r.3).to_image();
-            let proc = ocr::preprocess(&g, &pre);
-            ocr::to_png(&proc).map(|png| (png, proc, g))
-        };
         let mut text = String::new();
         let mut ink: Option<(i32, i32)> = None;
         let mut frame_static = false;
@@ -4284,7 +4313,11 @@ pub async fn run(cfg: Config) -> Result<()> {
             for ci in to_read {
                 let c = &mut cands[ci];
                 let crop = c.regs.timer;
-                let (png, proc, g) = read_timer(&union_bright, crop)?;
+                let g = image::imageops::crop_imm(&union_bright, crop.0, crop.1, crop.2, crop.3)
+                    .to_image();
+                // Built only for tesseract and for the ink of a reading that
+                // parsed (`LazyProc`).
+                let proc = LazyProc::new(&g, &pre);
                 let g_luma = image::imageops::crop_imm(&union_img, crop.0, crop.1, crop.2, crop.3)
                     .to_image();
                 let cnn = cnn_readers
@@ -4347,7 +4380,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         }
                         _ => {
                             reader_used = "tess";
-                            match ocr_engine.recognize_boxed(&png).await {
+                            match ocr_engine.recognize_boxed(&proc.png()?).await {
                                 Ok((t, b)) => (t.trim().to_string(), b),
                                 Err(_) => (String::new(), None),
                             }
@@ -4357,7 +4390,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 // A reading whose digits touch the crop edge is a clipped
                 // position: it may parse, but it can't be the lock.
                 let clipped = parse_time(&rd).is_some()
-                    && ink_extent(&proc, bbox.map(|b| b.0), pre.upscale)
+                    && ink_extent(proc.get(), bbox.map(|b| b.0), pre.upscale)
                         .is_some_and(|e| e.clipped(crop.2, crop.3));
                 let v = if clipped { None } else { parse_time(&rd) };
                 // Switching scenes needs a longer streak than re-finding the
@@ -4365,7 +4398,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                 // can't win merely by being tried first.
                 let need = lock.need(c.layout, active_layout);
                 if c.observe(v, t) && c.streak >= need {
-                    let cy = ink_extent(&proc, bbox.map(|b| b.0), pre.upscale)
+                    let cy = ink_extent(proc.get(), bbox.map(|b| b.0), pre.upscale)
                         .map(|e| crop.1 as i32 + e.cy());
                     if c.stuck() {
                         if stuck_winner.is_none() {
@@ -7135,6 +7168,25 @@ mod tests {
             "session #359 ending: identity 466 clear, 238 convicting; 1234 tesseract calls, 3725 s probing"
         );
         assert!(!ending.contains("closed ("));
+    }
+
+    /// The probe's lazily built crop is the one it used to build eagerly:
+    /// the same pixels and the same PNG, and nothing built until asked.
+    #[test]
+    fn lazy_probe_image_is_the_eager_one_built_on_demand() {
+        let crop = GrayImage::from_fn(40, 12, |x, y| image::Luma([((x * 7 + y * 13) % 256) as u8]));
+        let pre = ocr::PreprocessCfg {
+            upscale: 4,
+            threshold: 120,
+            invert: true,
+            auto_threshold: true,
+        };
+        let lazy = LazyProc::new(&crop, &pre);
+        assert!(lazy.proc.get().is_none(), "built before it was asked for");
+        let eager = ocr::preprocess(&crop, &pre);
+        assert_eq!(lazy.get(), &eager);
+        assert_eq!(lazy.png().unwrap(), ocr::to_png(&eager).unwrap());
+        assert_eq!(lazy.get().dimensions(), (160, 48));
     }
     /// The pane rectangle keeps a line of headroom above its highest crop:
     /// the header lives there, and a measurement that places the rows a
