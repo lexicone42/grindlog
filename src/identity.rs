@@ -429,6 +429,10 @@ fn counter_value(b: &Board) -> Option<i64> {
 /// the bar to one signal, so a header naming another game suspends on its
 /// own. Off — the default, and what the reference deployment runs — two
 /// signals must agree.
+/// Convicting passes, with no acquittal between, that suspend the gate. The
+/// same at either strictness: `threshold` is signals per pass, not passes.
+const CONVICTING_PASSES: u32 = 2;
+
 #[derive(Debug, Clone)]
 pub struct Identity {
     ok: bool,
@@ -485,13 +489,17 @@ impl Identity {
     }
 
     /// How far the convicting passes have gone toward suspending: (passes
-    /// counted since the last acquittal, capped at the threshold; the
-    /// threshold). Read-only, for the log: on 2026-12-15 the one record that
-    /// a pass at 23:42:27 had convicted was a session event, and nothing said
-    /// it was 1 of the 2 that suspend.
+    /// counted since the last acquittal, capped at the passes it takes; the
+    /// passes it takes). Read-only, for the log: on 2026-12-15 the one record
+    /// that a pass at 23:42:27 had convicted was a session event, and nothing
+    /// said it was 1 of the 2 that suspend.
+    ///
+    /// Not `threshold`: that is how many SIGNALS make one pass convict (one
+    /// under `require_title_match`), and the passes are two at either
+    /// strictness. Reporting it would have said "1/1 toward suspending" of a
+    /// strict gate's first pass, which suspends nothing.
     pub fn conviction(&self) -> (u32, u32) {
-        let need = self.threshold as u32;
-        (self.convicting.min(need), need)
+        (self.convicting.min(CONVICTING_PASSES), CONVICTING_PASSES)
     }
 
     /// Fold in one pane pass. Returns the new verdict when it changed, so
@@ -508,7 +516,7 @@ impl Identity {
         } else if r.acquits() {
             self.convicting = 0;
         }
-        let ok = if self.convicting >= 2 {
+        let ok = if self.convicting >= CONVICTING_PASSES {
             false
         } else if r.acquits() {
             true
@@ -2215,6 +2223,17 @@ mod tests {
         assert!(!id.ok());
         id.observe(&right);
         assert_eq!(id.conviction(), (0, 2));
+        // The strict setting lowers the signals a pass needs, not the
+        // passes: its first convicting pass is 1 of 2 and suspends nothing.
+        let mut c = cfg();
+        c.game.require_title_match = true;
+        let mut strict = Identity::new(&c);
+        strict.observe(&wrong);
+        assert_eq!(strict.conviction(), (1, 2));
+        assert!(strict.ok());
+        strict.observe(&wrong);
+        assert_eq!(strict.conviction(), (2, 2));
+        assert!(!strict.ok());
     }
 }
 
