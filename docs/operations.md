@@ -131,7 +131,9 @@ scripts `curl`, `jq` and `flock`, and `deploy-site.sh` the AWS CLI.
   `logs/summary.log` from that day. The identity tally in the same line is
   still the process's (the gate lives as long as the bot). A session the
   supervisor SIGTERMs, or a replay that runs out of input, closes without
-  this line.
+  this line: it logs `session #N ending: identity ...; K tesseract calls,
+  S s probing`, the tally and the two cost counters only, which is where
+  a replay's probe cost is read.
 - Sessions record capture health; the site shows each day as `N of his M
   attempts captured` (M is the span of his own run counter) and flags a day
   (red dot on its chip, red "capture" word) under 85%, or, with no run

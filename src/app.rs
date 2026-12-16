@@ -3041,6 +3041,27 @@ impl SessionCounters {
             ..Self::default()
         }
     }
+
+    /// The two cost counters as both lines that end a session word them.
+    fn cost(&self, tesseract_now: u64) -> String {
+        format!(
+            "{} tesseract calls, {} s probing",
+            tesseract_now.saturating_sub(self.tesseract_base),
+            self.probing.as_secs(),
+        )
+    }
+}
+
+/// The line a session that ends with its input (a VOD replay, a backfill,
+/// a SIGTERM) logs instead of the close line. It carries the cost counters
+/// too: a replay is where the probe's cost is measured, and its one session
+/// never goes through the stream-offline close. It does not say "closed (",
+/// so `scripts/daily-summary.sh` goes on not counting it.
+fn session_ending_line(id: i64, c: &SessionCounters, tesseract_now: u64, identity: &str) -> String {
+    format!(
+        "session #{id} ending: identity {identity}; {}",
+        c.cost(tesseract_now)
+    )
 }
 
 /// The session-close line. Its wording up to the identity tally is what
@@ -3054,7 +3075,7 @@ fn session_close_line(
     identity: &str,
 ) -> String {
     format!(
-        "session #{id} closed ({} of {} frames read, {} layout events, {} OCR passes skipped as static, cnn reader {} read / {} declined, glyph reader {} read / {} declined; identity {}; {} tesseract calls, {} s probing)",
+        "session #{id} closed ({} of {} frames read, {} layout events, {} OCR passes skipped as static, cnn reader {} read / {} declined, glyph reader {} read / {} declined; identity {}; {})",
         health.parsed,
         health.frames,
         health.events.len(),
@@ -3064,8 +3085,7 @@ fn session_close_line(
         c.glyph_hits,
         c.glyph_declines,
         identity,
-        tesseract_now.saturating_sub(c.tesseract_base),
-        c.probing.as_secs(),
+        c.cost(tesseract_now),
     )
 }
 
@@ -6260,8 +6280,13 @@ pub async fn run(cfg: Config) -> Result<()> {
             warn!("failed to update session health: {e:#}");
         }
         info!(
-            "session #{id} ending: identity {}",
-            pane_identity.tally().describe()
+            "{}",
+            session_ending_line(
+                id,
+                &session_counts,
+                ocr::tesseract_calls(),
+                &pane_identity.tally().describe(),
+            )
         );
         if capture_failed.is_some() {
             warn!("session #{id} left open: the capture did not complete");
@@ -7102,6 +7127,14 @@ mod tests {
                 "glyph reader 0 read / 0 declined; identity ; 0 tesseract calls, 0 s probing)"
             )
         );
+        // A replay's session ends with its input and logs the other line:
+        // the same two counters, and not the wording the summary greps.
+        let ending = session_ending_line(359, &c, 6234, "466 clear, 238 convicting");
+        assert_eq!(
+            ending,
+            "session #359 ending: identity 466 clear, 238 convicting; 1234 tesseract calls, 3725 s probing"
+        );
+        assert!(!ending.contains("closed ("));
     }
     /// The pane rectangle keeps a line of headroom above its highest crop:
     /// the header lives there, and a measurement that places the rows a
