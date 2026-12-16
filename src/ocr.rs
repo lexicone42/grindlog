@@ -160,6 +160,24 @@ pub fn parse_tsv(tsv: &str) -> Vec<Word> {
         .collect()
 }
 
+/// Every recognition this process has asked of an `OcrEngine` (timer
+/// fallback, probe candidates, board probes, pane, splits and counter
+/// passes alike), counted where the engine is called. The session-close
+/// line reports the difference over a session. Added 2026-12-16: the
+/// review of the Arcathlon probe cost could not say how many tesseract
+/// calls a probe frame makes, because nothing counted them, and every
+/// proposed cut to the probe was an argument without that number.
+static TESSERACT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The running total of `OcrEngine` recognitions in this process.
+pub fn tesseract_calls() -> u64 {
+    TESSERACT_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn count_tesseract_call() {
+    TESSERACT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub enum OcrEngine {
     Cli(CliOcr),
     #[cfg(feature = "leptess-ocr")]
@@ -210,6 +228,7 @@ impl OcrEngine {
     }
 
     pub async fn recognize(&mut self, png: &[u8]) -> Result<String> {
+        count_tesseract_call();
         match self {
             Self::Cli(c) => c.recognize(png).await,
             #[cfg(feature = "leptess-ocr")]
@@ -226,6 +245,7 @@ impl OcrEngine {
         whitelist: Option<&str>,
         psm: u32,
     ) -> Result<Vec<Word>> {
+        count_tesseract_call();
         match self {
             Self::Cli(c) => c.recognize_words(png, whitelist, psm).await,
             #[cfg(feature = "leptess-ocr")]
@@ -241,6 +261,7 @@ impl OcrEngine {
         &mut self,
         png: &[u8],
     ) -> Result<(String, Option<(u32, u32, u32, u32)>)> {
+        count_tesseract_call();
         match self {
             Self::Cli(c) => c.recognize_boxed(png).await,
             #[cfg(feature = "leptess-ocr")]
