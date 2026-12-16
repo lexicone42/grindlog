@@ -644,6 +644,37 @@ Three details it must get right, each of which was a bug first:
   (`RUNNING -> DROPPED`, "gate convicted, board unnamed"). The cost is a
   real run lost when his own header misreads twice running, which a replay
   recovers.
+
+  That detail text is historical: it is kept first so a query for it still
+  finds every drop, but the rule has three inputs and the gate convicting is
+  only one. Since 2026-12-16 the detail goes on with `cause=` and what the
+  run was, and the WARN line says the same in words:
+  `cause=orphaned` (convicted while the run was open, nothing named it),
+  `gate-convicted`, `gate-not-yet-clear` (no pass has acquitted the pane
+  this session), or `foreign-pane` (the header read as another game on two
+  passes running, *the gate clear*), then `finish final_ms=…` or
+  `reset last_ms=… reason=…`, `attempt=#…`, `ls_attempt=…` (or
+  `counter_seen=…`, the last counter read within two minutes) and
+  `splits=…`. The 11:43.92 finish dropped on 2026-12-15 at 23:52:27 was a
+  `foreign-pane` drop — his category line "Any% Boy" read as the title, and
+  null-title passes between neither count nor clear — and was recorded as
+  "gate convicted". The stream-end drop writes the WARN only, as before. The
+  log says each step toward these at info: `layout identity convicting on
+  … — n/2 toward suspending` when the convicting evidence changes shape or
+  the count moves, and `layout header … reads as another game: n/2 toward
+  dropping a closing run` when the other-game count rises to the threshold
+  or clears.
+
+  A run open when a marathon board or an untracked event board takes the
+  timer is dropped too (the timer is the event's total from then on). That
+  used to leave no line at all; it now logs `dropping the run open when the
+  board took the timer: cause: …` with the timer it was at. Runs *inside*
+  such a hold never open — the state machine is fed `Illegible` — so
+  nothing closes to be dropped; the observation log's `fed` and `held_by`
+  keys are where that time shows, and the gate's `recording resumed` line
+  adds `as far as the gate goes; the timer is still held by an event board`
+  when a board still withholds it (2026-12-14: resumed at 23:41:28, the
+  board let go at 23:53:39, the counter moving 97571 to 97575 between).
 - **A foreign run's finish arrives as a reset.** The state machine calls a
   frozen timer under `detection.min_final_ms` too short to be a finish, and
   that floor is eleven minutes because a Ninja Gaiden run is 11:35. Every
