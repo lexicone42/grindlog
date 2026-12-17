@@ -186,6 +186,20 @@ recorded, at what time, under which of the event's games — and `roster.rs`'s
 own tests hold the other end.
 
 
+## A last row the pane clips
+
+The audit's score has a blind spot. A row that never settled on a value
+says nothing either way, so it is left out of `found/played`, and where
+the crop loses the last row's time on every pass (Arcathlon #9 and #10 in
+December 2026: Strider on 2938537811, Uninvited on 2939516301 and
+2955793234) a broadcast that lost its tenth game scores `9/9`. The `SUM`
+line says so beside the score: `unread=N` counts the rows a roster names
+that never settled and that nothing was recorded on. It is not counted
+against the pass, because a game he never reached reads the same way, and
+`import-marathons.sh` logs it without refusing the import. When it is not
+zero and he finished the event, the last game's time is the stopped
+total minus the row above's cumulative; add it by hand.
+
 ## The last game, read once
 
 Every completion is held to two passes a good minute apart, and the

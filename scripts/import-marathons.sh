@@ -247,6 +247,14 @@ for id in "${ids[@]}"; do
     *" extra=0 misfiled=0 dup=0 "*) ;;
     *) fail "the board's own key disagrees with the pass (${sum:-no SUM line for it})"; continue;;
   esac
+  # A roster game whose row never read and that nothing was recorded on: the
+  # score cannot count it (a day that lost its last game printed 9/9), so it
+  # is said here. Not a refusal: a game he never reached reads the same.
+  case "$sum" in
+    *" unread=0 "*) ;;
+    *" unread="*) u=${sum#* unread=}
+       say "vod $id: ${u%% *} roster game(s) with no time read and nothing recorded: if he played it, the board's last row was lost (docs/marathons.md, *A last row the pane clips*)";;
+  esac
   # What the live bot itself recorded while the marathon was on.
   span=$(q "$src" "SELECT (MIN(started_at_ms) + 60000) || ' ' || (MAX(ended_at_ms) - 60000) FROM runs WHERE category = 'Arcathlon'")
   junk=$(q "$LIVE" "SELECT COUNT(*) || ' run(s), e.g. ' || COALESCE(MAX(game || ' / ' || category), '') FROM runs r

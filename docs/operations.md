@@ -373,7 +373,7 @@ been read.
 One line per step goes to `logs/import-marathons.log`:
 
     vod 2945411961: replay took 31 min: 10 row(s), 0 twice, 1 session(s) (0 open), board taken up 1x
-    vod 2945411961: audit: SUM 2945411961 #1 10/10 extra=0 misfiled=0 dup=0 unsettled=0 recorded=10
+    vod 2945411961: audit: SUM 2945411961 #1 10/10 unread=0 extra=0 misfiled=0 dup=0 unsettled=0 recorded=10
     vod 2945411961: rehearsed on a copy: 10 row(s) land, nothing else moves
     vod 2945411961: imported 10 game(s) of Arcathlon
 
