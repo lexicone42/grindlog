@@ -86,6 +86,27 @@ pub fn parse_marathon_total(raw: &str) -> Option<i64> {
             }
         }
     }
+    // "341:4324", "406:39": the hour's colon lost, and with it sometimes
+    // the point. Three digits before a colon are never minutes (LiveSplit
+    // rolls to the hour), so on a total they are the hour and the
+    // minutes: 3:41:43.24, 4:06:39. On 2026-12-11 the total stopped on
+    // "341:4324" for the last 113 frames of the event, nothing read it,
+    // and the last game (Uninvited, whose row the board never priced)
+    // could not be filed from the total; 1,917 frames of December's six
+    // marathons have this shape.
+    if let Some((head, tail)) = t.split_once(':') {
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        if head.len() == 3 && digits(head) && digits(tail) && matches!(tail.len(), 2 | 4) {
+            let (h, mm) = head.split_at(1);
+            let (ss, ff) = tail.split_at(2);
+            let shaped = if ff.is_empty() {
+                format!("{h}:{mm}:{ss}")
+            } else {
+                format!("{h}:{mm}:{ss}.{ff}")
+            };
+            return parse_time(&shaped);
+        }
+    }
     // Bare digits: "1526" for 15:26, "13108" for 1:31:08. Three alone are
     // not: "234" is 2:34 or a fragment of anything.
     if t.len() >= 4 && t.len() <= 5 && t.chars().all(|c| c.is_ascii_digit()) {
@@ -455,6 +476,13 @@ mod timer_text_tests {
         );
         assert_eq!(m("1526"), Some(15 * 60_000 + 26_000));
         assert_eq!(m("13108"), Some((3600 + 31 * 60 + 8) * 1000));
+        // The hour's colon lost, with the point or without it.
+        assert_eq!(m("341:4324"), Some((3 * 3600 + 41 * 60 + 43) * 1000 + 240));
+        assert_eq!(m("406:39"), Some((4 * 3600 + 6 * 60 + 39) * 1000));
+        assert_eq!(m("256:20.."), Some((2 * 3600 + 56 * 60 + 20) * 1000));
+        // Minutes and seconds still have to be real ones.
+        assert_eq!(m("375:20"), None);
+        assert_eq!(m("341:432"), None);
         // A point for a colon is only ever repaired upwards: "5.16" is 5:16,
         // never the 5.16 s the game timer's parser would make of it.
         assert_eq!(m("5.16"), Some(5 * 60_000 + 16_000));
