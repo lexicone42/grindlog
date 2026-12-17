@@ -117,8 +117,9 @@ fn same_time(a: i64, b: i64) -> bool {
     a == b || (a.min(b) < HOUR_MS && a.max(b) % HOUR_MS == a.min(b))
 }
 
-/// Passes to wait for the segment column to agree with that difference
-/// before recording the difference instead and saying so.
+/// How many times a row's segment is asked for ([`Marathon::segment_for`],
+/// once per candidate a pass still holds, so usually once a pass) before
+/// the difference is recorded instead of the column, and said so.
 const SEGMENT_PATIENCE: u32 = 4;
 
 /// How long after the runner's row has moved below a row that arrived with
@@ -328,8 +329,9 @@ struct Slot {
     /// Votes for the segment column, per cumulative it was read beside.
     #[serde(with = "pairs")]
     segment_votes: HashMap<(i64, i64), Vote>,
-    /// Passes spent with a confirmed cumulative whose segment column will not
-    /// agree with the previous game's.
+    /// Times the segment was asked for with a confirmed cumulative whose
+    /// segment column will not agree with the previous game's: calls of
+    /// `segment_for` on the row, which is not quite passes.
     segment_waits: u32,
     /// The cumulative this row was recorded with, once it has been.
     recorded: Option<i64>,
@@ -1069,12 +1071,6 @@ impl Marathon {
         self.unmatched
     }
 
-    /// The cumulative times this event already has runs for. A completion
-    /// whose cumulative is one of these was recorded by an earlier run of the
-    /// bot over the same broadcast and is not recorded again: within one
-    /// event the cumulative column is strictly increasing, so it identifies
-    /// the completion exactly, where a name damaged differently by two OCR
-    /// passes does not.
     /// The least each game can plausibly take (see `floors`), by name.
     pub fn set_floors(&mut self, floors: HashMap<String, i64>) {
         self.floors = floors;
@@ -1085,6 +1081,12 @@ impl Marathon {
         self.implausible
     }
 
+    /// The cumulative times this event already has runs for. A completion
+    /// whose cumulative is one of these was recorded by an earlier run of the
+    /// bot over the same broadcast and is not recorded again: within one
+    /// event the cumulative column is strictly increasing, so it identifies
+    /// the completion exactly, where a name damaged differently by two OCR
+    /// passes does not.
     pub fn seed(&mut self, cumulatives: &[i64]) {
         self.known = cumulatives.to_vec();
         self.seeded = !cumulatives.is_empty();
@@ -1341,14 +1343,14 @@ impl Marathon {
         }
     }
 
-    /// The board's rows as this tracker has settled them, for the log: the
-    /// name of each slot, canonicalised where the roster knows it, and
-    /// whether it has been recorded.
     /// How many rows this tracker has recorded as finished games.
     pub fn recorded_count(&self) -> usize {
         self.slots.iter().filter(|s| s.recorded.is_some()).count()
     }
 
+    /// The board's rows as this tracker has settled them, for the log: the
+    /// name of each slot, canonicalised where the roster knows it, and
+    /// whether it has been recorded.
     pub fn describe(&self) -> String {
         let names: Vec<String> = self
             .slots
@@ -1515,7 +1517,7 @@ impl Marathon {
     /// was read recently; it decides whether a row that arrives with a time
     /// already in it has just been finished or was finished before the bot
     /// looked, and otherwise only ever rejects a candidate.
-    /// One pane pass: the completions it files.
+    /// Returns the completions the pass files.
     pub fn observe(&mut self, board: &Board, at_ms: i64, total_ms: Option<i64>) -> Vec<Completion> {
         let out = self.observe_pass(board, at_ms, total_ms);
         if let Some(c) = out.iter().map(|c| c.cumulative_ms).max() {
@@ -1755,15 +1757,6 @@ impl Marathon {
         }
     }
 
-    /// A cumulative that reads as minutes and seconds under a row recorded
-    /// at an hour or more has lost its hour digit: the column is monotone
-    /// down the board, so it cannot be under the row above ("33:41" under a
-    /// recorded 4:33:06 is 4:33:41; at 480p the thin hour digit goes on most
-    /// passes late in a run). The hour is the nearest recorded row's, or one
-    /// more where that still leaves it short; with nothing recorded above,
-    /// the hour that puts the reading nearest the row's own comparison or
-    /// the row above's. A repaired value is a vote like any other and faces
-    /// the same guards.
     /// The runner's row moves down the board and never up: a delta read
     /// on a row, or a row recorded, puts him there or below.
     fn advance_runner(&mut self, to: Option<usize>, at_ms: i64, why: &str) {
@@ -1786,6 +1779,15 @@ impl Marathon {
         }
     }
 
+    /// A cumulative that reads as minutes and seconds under a row recorded
+    /// at an hour or more has lost its hour digit: the column is monotone
+    /// down the board, so it cannot be under the row above ("33:41" under a
+    /// recorded 4:33:06 is 4:33:41; at 480p the thin hour digit goes on most
+    /// passes late in a run). The hour is the nearest recorded row's, or one
+    /// more where that still leaves it short; with nothing recorded above,
+    /// the hour that puts the reading nearest the row's own comparison or
+    /// the row above's. A repaired value is a vote like any other and faces
+    /// the same guards.
     fn carry_hour(&self, i: usize, cells: &mut Cells) {
         let Some(c) = cells.cumulative_ms else { return };
         if c >= HOUR_MS {
@@ -2352,6 +2354,10 @@ impl Marathon {
     /// ordered board's rule: the runner's row is what says which row it
     /// could be. A board without an order (an Arcathlon) has its own,
     /// `last_pass_finish`.
+    ///
+    /// At a hand-over to a new run of the race this files nothing: by then
+    /// the tracker has watched passes of the new run's low clock, and every
+    /// row's sum stands far ahead of that total.
     pub fn close(&mut self, at_ms: i64) -> Vec<Completion> {
         let mut out = Vec::new();
         if !self.ordered() {
@@ -2599,6 +2605,10 @@ impl Marathon {
     /// every cumulative the row has voted for and each guard's answer. For
     /// the audit harness over a board log — the questions "why was this
     /// game never filed" and "which guard refused it" have no other answer.
+    /// Every guard [`harvest`](Self::harvest) holds a candidate to is here,
+    /// asked the way harvest asks it (the total a stopped clock ended on
+    /// standing in for a missing one), and nothing here changes the
+    /// tracker: `segment_for` counts its own calls and is not asked.
     fn trace(&self, i: usize, at_ms: i64, total_ms: Option<i64>) {
         static WANT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let Some(want) = WANT.get_or_init(|| std::env::var("NG_MARATHON_TRACE").ok()) else {
@@ -2622,18 +2632,21 @@ impl Marathon {
             .collect();
         basis.sort();
         eprintln!(
-            "trace slot {i} {name:?} at {} runner {:?} recorded {:?} baseline {:?} baseline_votes {:?}",
+            "trace slot {i} {name:?} at {} runner {:?} recorded {:?} baseline {:?} baseline_votes {:?} under_runner={}",
             at_ms / 1000,
             self.runner,
             self.slots[i].recorded.map(|r| r / 1000),
             self.slots[i].baseline,
-            basis
+            basis,
+            // Harvest's first refusal: a row under the runner's that still
+            // carries a comparison is not looked at, whatever follows says.
+            self.runner.is_some_and(|r| i > r) && matches!(self.slots[i].baseline, Baseline::Was(_))
         );
         let mut votes: Vec<(&i64, &Vote)> = self.slots[i].cumulative_votes.iter().collect();
         votes.sort_by_key(|(c, _)| **c);
         for (c, v) in votes {
             eprintln!(
-                "trace slot {i} {name:?} at {} total {:?} baseline {:?}: cum {} x{} spread {}s settled={} coherent={} denies={} total_agrees={} vouches={} segs={:?}",
+                "trace slot {i} {name:?} at {} total {:?} baseline {:?}: cum {} x{} spread {}s settled={} coherent={} denies={} total_agrees={} vouches={} first_row={} anchored={} ahead_of_total={} arithmetic={} one_digit={} segs={:?}",
                 at_ms / 1000,
                 total_ms.map(|t| t / 1000),
                 self.slots[i].baseline,
@@ -2643,8 +2656,13 @@ impl Marathon {
                 settled(v),
                 self.coherent(i, *c),
                 self.segment_denies(i, *c),
-                self.total_agrees(i, *c, total_ms),
+                self.total_agrees(i, *c, total_ms.or(self.ended_on(*c))),
                 self.board_vouches(i, *c),
+                self.first_row_watched(i, *c, total_ms),
+                self.anchored_by_a_finish(i),
+                total_ms.is_some_and(|t| *c > t + AHEAD_OF_TOTAL_MS),
+                self.arithmetic_backs(i, *c),
+                self.slots[i].one_digit_from_baseline(*c),
                 self.slots[i]
                     .segment_votes
                     .iter()
@@ -2824,14 +2842,6 @@ impl Marathon {
         out
     }
 
-    /// The run's time. The row's own segment column says it; the difference
-    /// between this row's cumulative and the previous game's says it too,
-    /// because the marathon total pauses between games and so the columns are
-    /// exactly consistent. Where they agree there is nothing to decide; where
-    /// they do not, the segment column is being misread ("0:30" for "50:30"
-    /// was measured on a live board) and another pass usually settles it.
-    /// Returns None while it is worth waiting, and the difference with
-    /// `derived` set once it is not.
     /// What the segment column may read for a candidate and still agree
     /// with the board's arithmetic: the difference from the row above (see
     /// `expected_segment`), and the difference from the last row this
@@ -2864,6 +2874,14 @@ impl Marathon {
             .any(|e| (seg - e).abs() <= slack)
     }
 
+    /// The run's time. The row's own segment column says it; the difference
+    /// between this row's cumulative and the previous game's says it too,
+    /// because the marathon total pauses between games and so the columns are
+    /// exactly consistent. Where they agree there is nothing to decide; where
+    /// they do not, the segment column is being misread ("0:30" for "50:30"
+    /// was measured on a live board) and another pass usually settles it.
+    /// Returns None while it is worth waiting, and the difference with
+    /// `derived` set once it is not.
     fn segment_for(&mut self, i: usize, cum: i64) -> Option<(i64, bool)> {
         // A segment longer than the cumulative it is part of is not a
         // reading of this row at all — a real board came back with 46:44
@@ -3711,9 +3729,9 @@ pub enum DisruptKind {
     /// The process dies (a panic, an OOM, `kill -9`): nothing is closed and
     /// the restarted bot takes the event up from the database.
     Crash,
-    /// SIGTERM (a rollout, a plain `kill`): the shutdown path closes the
-    /// marathon and files what the close returns, then the supervisor
-    /// restarts the bot, which takes the event up from the database.
+    /// SIGTERM (a rollout, a plain `kill`): on a live stream nothing is
+    /// closed. The tracker is left to its checkpoint and the restarted bot
+    /// carries on from it, so the sweep models it as it does a crash.
     Sigterm,
 }
 

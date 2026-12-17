@@ -257,7 +257,6 @@ impl Rosters {
         Ok(Rosters { events, pool })
     }
 
-    /// Is there anything here to canonicalise against?
     /// The canonical name for one damaged reading, matched across this
     /// file's pool with the sequel number kept strict. `None` when nothing
     /// fits.
@@ -269,6 +268,7 @@ impl Rosters {
         self.assign(None, &[Some(read)]).first().copied().flatten()
     }
 
+    /// Is there anything here to canonicalise against?
     pub fn is_empty(&self) -> bool {
         self.pool.is_empty()
     }

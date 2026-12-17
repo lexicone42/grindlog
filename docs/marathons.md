@@ -505,9 +505,13 @@ columns alone, with the transition rows read cleanly all the way down.
 
 **Why a row was or was not filed.** `NG_MARATHON_TRACE=<part of a row name,
 or a slot number, or all>` prints, on every pass, each cumulative an
-unrecorded row has voted for and every guard's answer (settled, coherent,
-denied by its segment, vouched by the total, vouched by the arithmetic),
-with the row's baseline. Run it under `audit --dir` over a board log
+unrecorded row has voted for and every guard's answer, asked the way the
+harvest asks it (settled, coherent, denied by its segment, vouched by the
+total, vouched by the arithmetic, the first row watched from zero,
+anchored by a finish above, ahead of the total, backed by the arithmetic,
+one digit from its own comparison), with the row's baseline and whether it
+sits under the runner's row with a comparison still in it. Run it under
+`audit --dir` over a board log
 (`boards-<vod>.jsonl` + `obs-<vod>.jsonl`): the tracker is deterministic
 over its inputs, so a game that went missing in a replay can be asked why
 in a second, without the replay. That loop is what found every rule above.
