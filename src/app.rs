@@ -2850,10 +2850,14 @@ async fn track_marathon(
 /// reads "Arcathion" with no number, and all ten of its rows were recorded.
 /// At the end of the broadcast he loaded the next event's splits: the board
 /// read "Arcathion #2" on four passes, the tracker found none of its rows on
-/// screen and was rebuilt (`marathon board replaced under "Arcathlon"`, log
-/// line 482), and the rebuilt tracker, holding nothing, retagged the session
-/// "Arcathlon #2". The import landed it as session 358 with roster #1's ten
-/// games under #2's name, the same tag as the real #2 on 12-15 (session 360).
+/// screen and was rebuilt (`marathon board replaced under "Arcathlon"`,
+/// arcathlon-db/log-2958712162.txt line 482), and the rebuilt tracker, holding
+/// nothing, retagged the session "Arcathlon #2". The import landed it as
+/// session 358 with roster #1's ten games under #2's name, the same tag as
+/// the real #2 on 12-15 (session 360). That board's rows were not blank: each
+/// carried his comparison times, and the tracker rightly filed none of them
+/// (0 of 10 recorded over those four passes, replayed from the board log), so
+/// the count is what tells the two trackers apart, not an empty board.
 /// A tracker earns the right to rename the broadcast by filing a game of the
 /// event it names.
 fn retags(current: Option<&str>, want: &str, recorded: usize) -> bool {
