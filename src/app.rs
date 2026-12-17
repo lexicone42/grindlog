@@ -1706,6 +1706,21 @@ fn board_hold(marathon: bool, untracked: bool, board_lock: bool) -> Option<&'sta
 /// `foreign_pane`).
 const FOREIGN_PANE_PASSES: u32 = 2;
 
+/// Does a header the gate holds against the tracked game read as ANOTHER
+/// game's name? Not a fragment of this one's, and not a category line
+/// standing where the title should be: "Any% Boy" is the tracked game's
+/// own second line with the first one lost, and names no game at all. On
+/// 2026-12-15 two such readings, minutes apart with good ones between
+/// (the count is cleared only by a header read FOR the game, and most of
+/// his passes that day read neither), dropped an 11:43.9 finish of run
+/// 97581 while the gate itself was clear. Dragon Warrior II, the case
+/// the count exists for, reads as a name.
+fn header_names_another(title: &str, cfg: &Config) -> bool {
+    !board::title_is_fragment_of(title, &cfg.game.name)
+        && !identity::looks_like_tracked_name(title, cfg)
+        && !board::reads_as_category(title)
+}
+
 /// The log line for a change in `pane_other_passes`, or `None` when it did
 /// not change in a way that matters: an increment up to the threshold, and
 /// a clear from a standing count. Past the threshold the count still rises
@@ -2032,10 +2047,7 @@ fn apply_identity(
     // The header reads as another game: not this one, and not a fragment of
     // it. Counted over passes running, for `close_would_fabricate`.
     let header_other = reading.against.contains(&identity::Signal::Header)
-        && title.is_some_and(|t| {
-            !board::title_is_fragment_of(t, &cfg.game.name)
-                && !identity::looks_like_tracked_name(t, cfg)
-        });
+        && title.is_some_and(|t| header_names_another(t, cfg));
     let other_before = *other_passes;
     if header_other {
         *other_passes += 1;
@@ -7290,6 +7302,22 @@ mod tests {
             ..regs
         };
         assert!(pane_rect(&low, 800, 700).1 <= 56 - 12);
+    }
+
+    /// A category line read where the title should be names no game, so it
+    /// is not counted toward dropping a closing run; another game's name is.
+    #[test]
+    fn a_category_line_for_a_title_is_not_another_game() {
+        let mut cfg = Config::for_test_with_min_final(1);
+        cfg.game.name = "Ninja Gaiden (NES)".into();
+        cfg.game.category = "Any%".into();
+        // 2026-12-15, between two good reads of his own header.
+        for t in ["Any% Boy", "Any% By", "Any% ay"] {
+            assert!(!header_names_another(t, &cfg), "{t}");
+        }
+        assert!(!header_names_another("inja Gaiden", &cfg));
+        assert!(header_names_another("Dragon Warrior II", &cfg));
+        assert!(header_names_another("Kid Klown", &cfg));
     }
 
     /// The header is read again off its own strip only when the pane pass's
