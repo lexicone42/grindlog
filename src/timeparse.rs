@@ -169,7 +169,15 @@ pub fn parse_time(raw: &str) -> Option<i64> {
         [mm, ss] => {
             // Seconds must be exactly two digits: "1:5" is a dropped-digit
             // misread of "1:05" or "1:5x", not a real display.
-            if ss.len() != 2 || mm.len() > 3 {
+            // Minutes are two digits at most: LiveSplit rolls to H:MM:SS at
+            // the hour. Three were let through as leniency, and what came
+            // through was a digit glued on in front: "2 48:25.4" with its
+            // first colon lost read as 248 minutes, "335:50.23" while the
+            // clock stood at 35:50 (305 frames of the race corpus, none of
+            // them a timer printing three-digit minutes). A narrow "1"
+            // split off the minutes ("1 7:54.76", 17:54) still joins: that
+            // is two digits.
+            if ss.len() != 2 || mm.len() > 2 {
                 return None;
             }
             (0, mm.parse().ok()?, ss.parse().ok()?)
@@ -185,9 +193,10 @@ pub fn parse_time(raw: &str) -> Option<i64> {
     if sec >= 60 {
         return None;
     }
-    // With an hours field, minutes must be a real 0-59; without one LiveSplit
-    // would normally have rolled to H:MM:SS, but be lenient up to 599 minutes.
-    if (parts.len() == 3 && m >= 60) || m >= 600 {
+    // With an hours field, minutes must be a real 0-59. Without one they
+    // are two digits (above), and 60-99 is let be: a reading, not a form
+    // LiveSplit prints, but one the clock's own checks can weigh.
+    if parts.len() == 3 && m >= 60 {
         return None;
     }
     // No timer this reads runs a day: a two-digit hour past 23 is a digit
@@ -292,8 +301,15 @@ mod tests {
         assert_eq!(parse_time("12:34.5"), Some((12 * 60 + 34) * 1000 + 500));
         assert_eq!(parse_time("1:07"), Some(67_000));
         assert_eq!(parse_time("0:59.99"), Some(59_990));
-        // LiveSplit sometimes stays in MM:SS past an hour depending on settings.
-        assert_eq!(parse_time("123:45"), Some((123 * 60 + 45) * 1000));
+        // Three-digit minutes are a digit glued on, never a print.
+        assert_eq!(parse_time("123:45"), None);
+        assert_eq!(parse_timer_text("2 48:25.4"), None);
+        assert_eq!(parse_timer_text("335:50.23"), None);
+        // The narrow 1 split off two-digit minutes still joins.
+        assert_eq!(
+            parse_timer_text("1 7:54.76"),
+            Some((17 * 60 + 54) * 1000 + 760)
+        );
     }
 
     #[test]
