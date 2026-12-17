@@ -2827,14 +2827,7 @@ async fn track_marathon(
     // Name the broadcast after the event it turned out to be.
     if let Some(id) = session_id {
         let want = m.tag();
-        // A tracker that has not read the event's number yet must not take
-        // it off the session: "Arcathlon" over "Arcathlon #2" loses which
-        // event the broadcast was, and only a rebuilt tracker ever asks for
-        // the shorter name.
-        let loses_the_number = tag
-            .as_deref()
-            .is_some_and(|t| t.len() > want.len() && t.starts_with(&want));
-        if !loses_the_number && tag.as_deref() != Some(want.as_str()) {
+        if retags(tag.as_deref(), &want, m.recorded_count()) {
             match db::set_session_tag(pool, id, &want).await {
                 Ok(()) => *tag = Some(want),
                 Err(e) => warn!("could not tag session #{id}: {e:#}"),
@@ -2843,6 +2836,36 @@ async fn track_marathon(
     }
     file_completions(pool, session_id, health, at_ms, unmatched, completions).await;
     true
+}
+
+/// Whether a marathon tracker that would tag its session `want` may replace
+/// the session's tag `current`, given how many rows it has recorded.
+///
+/// Two rules. A tracker that has not read the event's number yet must not
+/// take it off the session: "Arcathlon" over "Arcathlon #2" loses which event
+/// the broadcast was, and only a rebuilt tracker ever asks for the shorter
+/// name. And a tracker that has recorded nothing may name an untagged session
+/// but not rename a tagged one. On 2026-12-14 (VOD 2958712162, replayed into
+/// arcathlon-db at 05:30 the next morning) he ran Arcathlon #1, whose board
+/// reads "Arcathion" with no number, and all ten of its rows were recorded.
+/// At the end of the broadcast he loaded the next event's splits: the board
+/// read "Arcathion #2" on four passes, the tracker found none of its rows on
+/// screen and was rebuilt (`marathon board replaced under "Arcathlon"`,
+/// arcathlon-db/log-2958712162.txt line 482), and the rebuilt tracker, holding
+/// nothing, retagged the session "Arcathlon #2". The import landed it as
+/// session 358 with roster #1's ten games under #2's name, the same tag as
+/// the real #2 on 12-15 (session 360). That board's rows were not blank: each
+/// carried his comparison times, and the tracker rightly filed none of them
+/// (0 of 10 recorded over those four passes, replayed from the board log), so
+/// the count is what tells the two trackers apart, not an empty board.
+/// A tracker earns the right to rename the broadcast by filing a game of the
+/// event it names.
+fn retags(current: Option<&str>, want: &str, recorded: usize) -> bool {
+    let Some(current) = current else {
+        return true;
+    };
+    let loses_the_number = current.len() > want.len() && current.starts_with(want);
+    current != want && !loses_the_number && recorded > 0
 }
 
 /// One pane pass for [`marathon::Untracked`]: is an event board up that no
@@ -7249,6 +7272,28 @@ async fn handle_event(
 mod tests {
     use super::*;
     use crate::config::LayoutSearchCfg;
+
+    /// 2026-12-14: a tracker rebuilt on the next event's board at the end of
+    /// the broadcast, with nothing recorded, must not rename a session whose
+    /// ten games belong to the event before it. Once it files a game it may,
+    /// and an untagged session is named by the first tracker that asks.
+    #[test]
+    fn a_tracker_that_has_recorded_nothing_does_not_rename_the_session() {
+        // What happened that day, and what it would take to rename.
+        assert!(!retags(Some("Arcathlon"), "Arcathlon #2", 0));
+        assert!(retags(Some("Arcathlon"), "Arcathlon #2", 1));
+        // An untagged session is named on the first pass, recorded or not.
+        assert!(retags(None, "Arcathlon", 0));
+        assert!(retags(None, "Arcathlon #2", 0));
+        // The number is never taken off, however much the tracker recorded.
+        assert!(!retags(Some("Arcathlon #2"), "Arcathlon", 0));
+        assert!(!retags(Some("Arcathlon #2"), "Arcathlon", 10));
+        // Nothing to write when the tag is already the one wanted.
+        assert!(!retags(Some("Arcathlon #2"), "Arcathlon #2", 3));
+        // Another number from a tracker with a game filed: its event.
+        assert!(retags(Some("Arcathlon #1"), "Arcathlon #2", 2));
+        assert!(!retags(Some("Arcathlon #1"), "Arcathlon #2", 0));
+    }
 
     /// The close line keeps the wording `scripts/daily-summary.sh` greps,
     /// reports a session's counters from where they were reset rather than
