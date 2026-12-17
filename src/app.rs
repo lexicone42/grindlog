@@ -2061,7 +2061,7 @@ fn apply_identity(
                 vote.saw_roster(named, reading.named_category.as_deref(), category, at_ms);
             }
             (None, _) => {
-                if let Some((g, c)) = vote.continuity(t, at_ms) {
+                if let Some((g, c)) = vote.continuity_beside(t, &cfg.game.name, at_ms) {
                     vote.refresh_roster(at_ms);
                     reading.named = Some(g);
                     reading.named_category = c;

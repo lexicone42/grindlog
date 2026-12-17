@@ -1044,7 +1044,7 @@ impl TitleVote {
     }
 
     /// The game the rosters named on this pane within the vote's memory,
-    /// when `title` carries a word of five letters or more of its name as
+    /// when `title` carries a word of four letters or more of its name as
     /// read: a 480p pane reads Kid Klown in Night Mayor World's header whole
     /// on one pass in ten and as "Mayor vvorid", "AWN IN Mayor vvorid",
     /// "NIQNt Mayor vvorid" the rest of the time, which the matcher cannot
@@ -1052,6 +1052,23 @@ impl TitleVote {
     /// dictionary: "Dragon Warrior II" on a pane that never read as Double
     /// Dragon II shares a word with it and names nothing here.
     pub fn continuity(&self, title: &str, at_ms: i64) -> Option<(String, Option<String>)> {
+        self.continuity_beside(title, "", at_ms)
+    }
+
+    /// [`continuity`](Self::continuity) on a bot that tracks `tracked`: a
+    /// word the remembered game shares with the tracked one carries
+    /// nothing. The rosters list Ninja Gaiden II and III and Shadow of the
+    /// Ninja; with one of them named on his pane in the last quarter of an
+    /// hour, his own "Ninja Gaiden (NES)" header shared "ninja" and
+    /// "gaiden" with it, was named that game on every pass, renewed the
+    /// memory each time and would have filed the session under it.
+    /// "Shadow" still carries Shadow of the Ninja.
+    pub fn continuity_beside(
+        &self,
+        title: &str,
+        tracked: &str,
+        at_ms: i64,
+    ) -> Option<(String, Option<String>)> {
         let (name, category, seen) = self.roster_seen.as_ref()?;
         if at_ms - seen > TITLE_MEMORY_MS {
             return None;
@@ -1063,7 +1080,11 @@ impl TitleVote {
                 .map(str::to_string)
                 .collect()
         };
-        let own = words(name);
+        let theirs = words(tracked);
+        let own: Vec<String> = words(name)
+            .into_iter()
+            .filter(|w| !theirs.iter().any(|t| t == w || board::edit_close(t, w)))
+            .collect();
         let shares_a_word = words(title).iter().any(|w| own.contains(w));
         // Or the title is the line that was under the header: the pane's
         // header line missed, its category line read as the title.
@@ -1628,6 +1649,36 @@ mod tests {
         for t in ["Tradrional", "Traditional", "Beat Any Course"] {
             assert_eq!(v.observe(Some(t), None, 8, &cfg, 60_000), None, "{t:?}");
         }
+    }
+
+    /// The tracked game's own header is not a damaged read of a roster game
+    /// that shares its words: with Ninja Gaiden II named on the pane minutes
+    /// ago, "Ninja Gaiden (NES)" and the "Ninja (NES)" a 480p pane reads of
+    /// it name nothing, and a word that is the other game's alone still
+    /// carries it.
+    #[test]
+    fn the_tracked_header_is_not_a_roster_game_that_shares_its_words() {
+        let tracked = "Ninja Gaiden (NES)";
+        let mut v = TitleVote::default();
+        v.saw_roster("Ninja Gaiden II", Some("Arcathlon"), None, 0);
+        for t in ["Ninja Gaiden (NES)", "Ninja (NES)", "Gaiden (NEO)"] {
+            assert_eq!(v.continuity_beside(t, tracked, 60_000), None, "{t:?}");
+            // Unaware of what is tracked, the shared word did carry it.
+            assert!(v.continuity(t, 60_000).is_some(), "{t:?}");
+        }
+        let mut s = TitleVote::default();
+        s.saw_roster("Shadow of the Ninja", Some("Arcathlon"), None, 0);
+        assert_eq!(s.continuity_beside("Ninja (NES)", tracked, 60_000), None);
+        assert_eq!(
+            s.continuity_beside("Shadow of tne Nina", tracked, 60_000),
+            Some(("Shadow of the Ninja".into(), Some("Arcathlon".into())))
+        );
+        // Another tracked game's bot is as it was.
+        let mut k = TitleVote::default();
+        k.saw_roster("Kid Klown in Night Mayor World", None, None, 0);
+        assert!(k
+            .continuity_beside("Mayor vvorid", tracked, 60_000)
+            .is_some());
     }
 
     /// A pane the rosters named keeps its name through reads the matcher
