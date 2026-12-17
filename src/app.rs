@@ -3995,6 +3995,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                 marathon_hits = 0;
                 marathon_active = false;
                 untracked.clear();
+                // The judge starts fresh if the stream stays gone a quarter
+                // hour (`Judge::resume`, on the next frame).
+                judge.offline(last_t);
                 // The next broadcast's timer is a different clock; holding
                 // this one's last reading would cost the new one the few
                 // frames it takes to be believed.
@@ -4042,6 +4045,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             epoch.elapsed().as_millis() as i64
         };
         frame_idx += 1;
+        judge.resume(t);
         // OCR the timer. When locked, only the active position is read; while
         // probing, candidate positions are read too and the first to parse
         // consistently on five looks becomes the active position.

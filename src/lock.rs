@@ -500,6 +500,18 @@ pub struct Judge {
     /// mid-run on the right layout whenever three passes missed the header
     /// line, and each release cost a probe and sometimes a run.
     last_named_t: i64,
+    /// Whether the shun and the throttle have been lifted since the pane
+    /// last named anything. The lift is the rescue from one bad choice;
+    /// without this it was taken again on every hop, so two layouts that
+    /// both fit a timer whose pane nothing names traded the lock every
+    /// 2m36s–2m40s instead of once a quarter hour: R.C. Pro-Am, read whole
+    /// and named by nothing until `assets/games.toml` listed it, cost 59
+    /// such lifts and 60 releases on 2026-11-02 and 61 and 62 on 11-04
+    /// (UTC days of `logs/live.log`), a probe and a dozen log lines each.
+    lifted: bool,
+    /// When the stream last went offline, until the next frame says how
+    /// long it was gone.
+    offline_at: Option<i64>,
 }
 
 /// What `Judge::unnamed` decided on a pass that counted against the lock.
@@ -522,6 +534,8 @@ impl Default for Judge {
             unnamed_since: None,
             chose_t: None,
             last_named_t: i64::MIN / 2,
+            lifted: false,
+            offline_at: None,
         }
     }
 }
@@ -579,6 +593,30 @@ impl Judge {
         self.last_named_t = t;
         self.unnamed_since = None;
         self.chose_t = None;
+        self.lifted = false;
+    }
+
+    /// The stream went offline; its last frame was at `t`. A poll that
+    /// finds it still offline says so again, and the first time stands.
+    pub fn offline(&mut self, t: i64) {
+        self.offline_at.get_or_insert(t);
+    }
+
+    /// A frame at `t`. After a stream gone a quarter hour or more the judge
+    /// starts fresh: by then the throttle, the shun's place in the probe
+    /// and the named hold have run out on their own, but the judge's
+    /// choice, the unnamed clock, the shun's lift and the lift's flag have
+    /// no clock, and on 2026-11-20 the first pass of a broadcast was judged
+    /// as the judge's choice "chosen 58264s ago", unnamed since the night
+    /// before. A shorter drop is the same broadcast, and a choice the judge
+    /// made before it still has to prove itself after (the marathon
+    /// tracker's grace across a drop is a quarter hour too).
+    pub fn resume(&mut self, t: i64) {
+        if let Some(off) = self.offline_at.take() {
+            if t - off >= UNNAMED_AGAIN_MS {
+                *self = Judge::default();
+            }
+        }
     }
 
     /// A pass that counted against the layout `active`. The throttle is
@@ -594,11 +632,15 @@ impl Judge {
         // a lock lost from here (the timer dark under crops not drawn for
         // this pane) goes back by rows at once instead of after the quarter
         // hour; on 2026-10-19 that quarter hour under "default" cost two
-        // Double Dragon II attempts and forty minutes.
-        let lifted = self
-            .shunned
-            .is_some_and(|(l, since)| l != active && t - since >= SHUN_LIFT_MS);
+        // Double Dragon II attempts and forty minutes. Once until the pane
+        // names something (`lifted`): after that the hops are once a
+        // quarter hour, as the throttle says.
+        let lifted = !self.lifted
+            && self
+                .shunned
+                .is_some_and(|(l, since)| l != active && t - since >= SHUN_LIFT_MS);
         if lifted {
+            self.lifted = true;
             self.shunned = None;
             // And the judge may move the lock on at once: this layout read
             // Double Dragon II's timer on every frame of two attempts while
@@ -999,5 +1041,88 @@ mod tests {
         assert!(!v.lifted && v.hold);
         let v = j.unnamed(1, MIN - 1 + UNNAMED_SPAN_MS);
         assert!(!v.lifted && !v.hold);
+    }
+
+    /// An hour of a pane both fitting layouts read a title from and nothing
+    /// names (R.C. Pro-Am, 2026-11-04), the probe taking whichever layout
+    /// is not shunned. The release times and the lifts.
+    fn trade(j: &mut Judge, minutes: i64) -> (Vec<i64>, u32) {
+        let mut s = st(3);
+        s.grant_timer(0, (0, 0));
+        let mut active = 0;
+        let (mut out, mut lifts) = (Vec::new(), 0);
+        let mut t = 0;
+        while t < minutes * MIN {
+            if !s.locked() {
+                active = if j.shunned(t) == Some(0) { 1 } else { 0 };
+                s.grant_timer(active, (0, 0));
+            }
+            let against = j.against(true, false, t);
+            if against {
+                let v = j.unnamed(active, t);
+                lifts += v.lifted as u32;
+                if let Some(Unlock::Unnamed { .. }) = s.pane_named(v.hold) {
+                    j.released(active, t);
+                    out.push(t);
+                }
+            }
+            t += 10_000;
+        }
+        (out, lifts)
+    }
+
+    #[test]
+    fn two_unnamed_layouts_trade_the_lock_once_then_once_a_quarter_hour() {
+        let mut j = Judge::default();
+        let (out, lifts) = trade(&mut j, 60);
+        // The rescue from the first bad choice stays: the layout the judge
+        // moved to is let go within three minutes of the first release.
+        assert!(out.len() >= 2, "{out:?}");
+        assert!(out[1] - out[0] <= 3 * MIN, "{out:?}");
+        // Then a quarter hour between releases, not 2m40s.
+        assert_eq!(lifts, 1);
+        for w in out[1..].windows(2) {
+            assert!(w[1] - w[0] >= UNNAMED_AGAIN_MS, "{out:?}");
+        }
+        assert!(out.len() <= 6, "{out:?}");
+    }
+
+    #[test]
+    fn a_pane_that_names_something_gives_the_lift_back() {
+        let mut j = Judge::default();
+        j.released(0, 0);
+        assert!(j.unnamed(1, MIN).lifted);
+        j.released(1, 2 * MIN);
+        assert!(!j.unnamed(0, 4 * MIN).lifted, "once until a name");
+        j.named(5 * MIN);
+        j.released(0, 5 * MIN + NAMED_HOLD_MS);
+        assert!(j.unnamed(1, 6 * MIN + NAMED_HOLD_MS).lifted);
+    }
+
+    #[test]
+    fn a_stream_gone_a_quarter_hour_starts_the_judge_fresh() {
+        let mut j = Judge::default();
+        j.released(0, 0);
+        j.unnamed(1, MIN);
+        // A drop of fourteen minutes is the same broadcast: the judge's
+        // choice still has to prove itself, and repeated offline polls do
+        // not move when it went.
+        j.offline(2 * MIN);
+        j.offline(10 * MIN);
+        j.resume(16 * MIN - 1);
+        assert_eq!(j.chosen_at(), Some(0));
+        assert_eq!(j.unnamed_since(), Some(MIN));
+        assert!(j.against(false, false, 16 * MIN));
+        // The next broadcast, sixteen hours on: nothing carried.
+        j.offline(20 * MIN);
+        j.resume(20 * MIN + 16 * 60 * MIN);
+        assert_eq!(j.chosen_at(), None);
+        assert_eq!(j.unnamed_since(), None);
+        assert_eq!(j.shun(), None);
+        assert!(!j.against(false, false, 20 * MIN + 16 * 60 * MIN));
+        // A frame with no offline before it changes nothing.
+        j.released(2, 0);
+        j.resume(100 * 60 * MIN);
+        assert_eq!(j.chosen_at(), Some(0));
     }
 }
