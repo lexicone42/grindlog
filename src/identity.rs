@@ -592,11 +592,8 @@ pub struct TitleVote {
     /// rosters named Kid Klown in Night Mayor World ten minutes ago and now
     /// read "Mayor vvorid" is still that pane. See [`TitleVote::continuity`].
     roster_seen: Option<(String, Option<String>, i64)>,
-    /// The line read under that header: Excitebike's "Selection A", which
-    /// the pane reads as the TITLE on the passes the header line is missed,
-    /// and which is no game either.
-    roster_subtitle: Option<String>,
-    /// The same line as read, for filing: "Any%" rather than "any".
+    /// The line read under that header, as read, for filing: "Any%",
+    /// Excitebike's "Selection A".
     roster_line: Option<String>,
     /// Every category the database already holds a run under, by spelling,
     /// and the race's goals: what a line read off a pane is snapped to, and
@@ -923,7 +920,6 @@ impl TitleVote {
         // one's header is not this one's. Fester's Quest's "NTSC
         // Glitchless" was Kid Icarus's category until its own line read.
         if self.roster_seen.as_ref().is_some_and(|(n, _, _)| n != name) {
-            self.roster_subtitle = None;
             self.roster_line = None;
         }
         self.roster_seen = Some((name.to_string(), category.map(str::to_string), at_ms));
@@ -966,11 +962,10 @@ impl TitleVote {
             c.roster_votes += 1;
             c.last_ms = at_ms;
         }
-        if let Some(s) = subtitle
+        if subtitle
             .map(board::normalise_title)
-            .filter(|s| !s.is_empty())
+            .is_some_and(|s| !s.is_empty())
         {
-            self.roster_subtitle = Some(s);
             // Settled through the dictionary first: a session whose first
             // legible read was "Tradrional" must not remember that spelling.
             let line = subtitle
@@ -1036,8 +1031,12 @@ impl TitleVote {
     }
 
     /// Continuity named the pane again: the memory runs from now. A chain
-    /// of damaged reads is one pane; what ends it is another name, or the
-    /// tracked game back (`clear`).
+    /// of damaged reads is one pane; what ends it is another name
+    /// (`saw_roster`) or fifteen minutes with none (`TITLE_MEMORY_MS`).
+    /// Not the tracked game coming back: `clear` leaves this memory
+    /// standing, since a resume fires on one acquitting pass and a false
+    /// one (three within six minutes on 2026-12-16) would otherwise throw
+    /// away the name the next damaged header is placed by.
     pub fn refresh_roster(&mut self, at_ms: i64) {
         if let Some(r) = self.roster_seen.as_mut() {
             r.2 = at_ms;
@@ -1217,6 +1216,8 @@ impl TitleVote {
     }
 
     /// The tracked game is back: whatever was being voted on is over.
+    /// The roster's memory of the pane (`roster_seen`) is not part of
+    /// that; see `refresh_roster`.
     pub fn clear(&mut self) {
         self.clusters.clear();
         self.pane = None;

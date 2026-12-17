@@ -241,6 +241,10 @@ async fn main() -> Result<()> {
     // what the scripts under scripts/ read.
     let logs = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // Colour for a terminal only: the live bot's stderr is logs/live.log,
+        // where the escapes made `grep '^2026-12-14T23'` match nothing (the
+        // scripts strip them; a person reading the file should not have to).
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         );
