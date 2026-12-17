@@ -29,5 +29,13 @@ if tmux has-session -t =ngtimer 2>/dev/null; then
   pkill -f 'scripts/run-live\.s[h]' 2>/dev/null || true
   pkill -f 'ngtwitchtimer --config live\.toml ru[n]' 2>/dev/null || true
 fi
-tmux -L grindlog new-session -d -s ngtimer -c "$PWD" "$PWD/scripts/run-live.sh"
+# A grindlog session ngtimer with no run-live.sh in it (a second window
+# opened inside it, the bot's gone; healthcheck.sh names that state) made
+# new-session fail on "duplicate session", and this still printed
+# "started" with nothing supervising the bot. Say so instead; the session
+# is not killed here, since its other window may be someone's open shell.
+if ! tmux -L grindlog new-session -d -s ngtimer -c "$PWD" "$PWD/scripts/run-live.sh"; then
+  echo "NOT started: tmux -L grindlog refused a new ngtimer session (is one there without run-live.sh? look with: tmux -L grindlog attach -t ngtimer; remove it with: tmux -L grindlog kill-session -t ngtimer)" >&2
+  exit 1
+fi
 echo "started: tmux -L grindlog attach -t ngtimer"

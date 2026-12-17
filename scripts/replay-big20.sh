@@ -29,6 +29,13 @@
 # A rerun replaces an earlier pass over the same VOD. Nothing here touches
 # the live database or the running bot; land it with import-big20.sh.
 #
+# Exits 1 when any VOD's replay failed (the others are still replayed). The
+# bot exits non-zero when the capture did not complete, and leaves its
+# session open; until 2026-12-16 this script said so in its output and
+# exited 0 whatever happened, so self-audit.sh's "replay failed" branch
+# could never fire and a dead pass went on to be compared as a whole day.
+# after-broadcast.sh reads its status too.
+#
 # Starts at second 0 and watches the whole broadcast: unlike a marathon, an
 # attempt is only ever recorded from the frame the timer starts, so there is
 # nothing to be gained by joining late and a run in the first minute to lose.
@@ -49,6 +56,7 @@ mkdir -p "$out"
 # One OpenMP thread per worker: tesseract's threads only spin-wait on crops
 # this small, and several workers on one box otherwise starve each other.
 export OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1
+failed=0
 
 # The replay must not be able to talk in his channel, and must not be able to
 # reach the live database. Both are forced here rather than assumed of the
@@ -93,6 +101,8 @@ for id in "$@"; do
       2>/dev/null || echo "VOD $id: no runs"
   else
     echo "!!! VOD $id failed; see $out/log-$id.txt"
+    failed=1
   fi
 done
 echo "=== big20 replay complete $(date -Is) ==="
+exit "$failed"
