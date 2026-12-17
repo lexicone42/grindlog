@@ -335,9 +335,12 @@ struct Slot {
     recorded: Option<i64>,
     /// When the recorded row ended, as near as the tracker knows: the pass
     /// that recorded it, or, for a row filed from below, the row below's end
-    /// less the row below's segment. None on a recorded row means the row
-    /// was recorded from the database (finished before this tracker looked),
-    /// not watched to finish — which is what the rows under it go by.
+    /// less the row below's segment. None on a recorded row means no end
+    /// was known for it: a row found already in the database, or one filed
+    /// without a pass to date it by. Read in two places: the backfill of a
+    /// row's `ended_at_ms`, and `chained`, where it is one of two tests that
+    /// say the same thing (a recorded row implies a tracker with something
+    /// in `known`, which is what `taken_up_again` answers).
     recorded_at_ms: Option<i64>,
     /// Refused under the game's floor on some pass; counted once.
     implausible: bool,
@@ -1186,9 +1189,13 @@ impl Marathon {
         self.stopped_total_ms.filter(|t| (cum - t).abs() <= 1_000)
     }
 
-    /// A tracker taken up again in the middle of an event: rebuilt over what
-    /// the database has filed of it, or carried on with after a drop or a
-    /// restart.
+    /// A tracker with part of its event behind it: rebuilt over what the
+    /// database has filed of it, carried on with after a drop or a restart,
+    /// or, since `known` takes this tracker's own filings too, a fresh one
+    /// from its first filing on. The name says less than that; its uses
+    /// (the `chained`, `resumed_finish` and `run_ended_here` tests) mean the
+    /// broad form, and where only a rebuilt or carried-on tracker will do,
+    /// `whole_event_watched` asks `seeded` and `carried_on` directly.
     fn taken_up_again(&self) -> bool {
         self.carried_on || !self.known.is_empty()
     }
