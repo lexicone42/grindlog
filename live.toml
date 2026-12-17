@@ -221,6 +221,20 @@ splits = { crop_x = 515, crop_y = 513, crop_w = 100, crop_h = 252 }
 attempts_counter = { crop_x = 540, crop_y = 487, crop_w = 80, crop_h = 30 }
 lifetime_sob = { crop_x = 505, crop_y = 897, crop_w = 110, crop_h = 34 }
 
+# Ninja Gaiden run inside the marathon scene. Since Arcathlon 2 (2026-12-14)
+# he keeps that scene on for the Ninja Gaiden that follows a marathon, and
+# its LiveSplit window sits 60 px left of the default (counter at x=510
+# against 573, timer digits ending at x=600 against 660; `locate` on VOD
+# 2959609802 at 20800 s). That is past the probe's 36 px reach, so the
+# Big 20 crops took the pane at odd offsets, read its header through the
+# wrong rectangle, and lost every run but one on each of three days.
+[[layouts]]
+name = "arcathlon-ng"
+timer = { crop_x = 225, crop_y = 797, crop_w = 390, crop_h = 100 }
+splits = { crop_x = 475, crop_y = 495, crop_w = 135, crop_h = 288 }
+attempts_counter = { crop_x = 492, crop_y = 459, crop_w = 120, crop_h = 34 }
+lifetime_sob = { crop_x = 480, crop_y = 909, crop_w = 130, crop_h = 36 }
+
 # His Big 20 practice panes. The LiveSplit window is top-anchored, so a
 # game's timer sits as far down as its split rows push it: seven rows put it
 # where the two layouts above expect (y~820), and those games recorded from

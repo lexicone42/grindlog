@@ -1363,6 +1363,72 @@ pub(crate) fn pane_rect(regs: &Regions, union_w: u32, union_h: u32) -> R {
     )
 }
 
+/// The strip of the pane that holds its header alone, when the header is
+/// worth reading a second time off that strip, in the union's pixels.
+///
+/// LiveSplit's title component is two lines, the game over the category,
+/// with the attempt counter at the right of the second. So a counter the
+/// pass placed says where the header starts: one line above it, and no
+/// higher. `pane_rect` keeps more than that above the crops (a line of
+/// headroom, for a measurement that sits low), and on a scene that draws
+/// something there the page analysis bends over it. From 2026-12-14 he
+/// ran Ninja Gaiden inside the marathon's scene, which sets a row of
+/// sprites on the pane's top edge: the rows and the counter read as ever,
+/// the header came back as nothing, as "al en", as "Rg ae", the gate held
+/// the header against the board, and all but one run a day went
+/// unrecorded. The same pixels with the sprites cropped off read
+/// "Ninja Gaiden (NES)" ["Any%"] every time.
+///
+/// Asked for only when the first reading is in doubt: a word read above
+/// where the header starts, or a header short of its two lines (`named`
+/// false). A pane with nothing above it and both lines read costs no
+/// second pass. The strip ends where the counter does: the counter is
+/// right-aligned to the pane's edge, and that scene stands one more sprite
+/// against the edge beside it, which read as "ae" and "ey" on the ends of
+/// both lines. `counter` is the counter's rectangle (union pixels, 1x);
+/// `letters` are the pass's words at `scale`.
+fn header_strip(
+    counter: Option<R>,
+    pane: R,
+    splits_top: i64,
+    letters: &[ocr::Word],
+    scale: u32,
+    named: bool,
+) -> Option<R> {
+    let (counter_x, counter_top, counter_w, counter_h) = counter?;
+    let counter_top = counter_top as i64;
+    // The counter's rectangle is padded a few pixels past its digits.
+    let right = (counter_x + counter_w).saturating_sub(6);
+    // The title's line: its caps stand about half a counter rectangle
+    // above the counter's top (13 px of 31 on both of his scenes), and
+    // the pane's own edge a few pixels over that.
+    let top = counter_top - (counter_h as i64 * 3 / 5).max(12);
+    let sc = scale.max(1);
+    let stray = letters
+        .iter()
+        .filter(|w| w.text.chars().any(char::is_alphanumeric))
+        .any(|w| {
+            let above = ((w.y + w.h) / sc) as i64 <= top;
+            let beside = w.x / sc >= right && ((w.y + w.h) / sc) as i64 <= splits_top;
+            above || beside
+        });
+    if named && !stray {
+        return None;
+    }
+    let top = top.max(pane.1 as i64);
+    let bottom = splits_top.min((pane.1 + pane.3) as i64);
+    // Two lines of header or there is nothing to read.
+    let right = right.min(pane.0 + pane.2);
+    // From the counter leftward, not from the pane rectangle's own left
+    // edge: that edge follows whichever layout's crops the probe locked,
+    // and on 2026-12-14 it locked one whose crops begin 40 px inside the
+    // pane ("ya Gaiden (NES)", three passes running). The header is
+    // centred over a pane some 530 px wide that ends at the counter.
+    let left = right.saturating_sub(520).min(pane.0);
+    (bottom - top >= 24 && right > left + 40)
+        .then(|| (left, top as u32, right - left, (bottom - top) as u32))
+}
+
 async fn measure_pane(
     ocr_engine: &mut OcrEngine,
     union_img: &GrayImage,
@@ -1427,7 +1493,7 @@ async fn measure_pane(
         );
     }
     let geom = pane_geometry(&words, &letters, UP, timer, acts);
-    let (board, spans) = board::read_board_spans(&words, &letters, UP, timer);
+    let (mut board, spans) = board::read_board_spans(&words, &letters, UP, timer);
     if let Some(net) = crate::textnet::shadow() {
         crate::textnet::shadow_pass(net, union_img, &board, &spans);
     }
@@ -1465,7 +1531,41 @@ async fn measure_pane(
     .flatten()
     .min()
     .unwrap_or(timer.1 as i64);
-    let readings = pane_readings(&words, &letters, UP, timer, splits_top);
+    let mut readings = pane_readings(&words, &letters, UP, timer, splits_top);
+    // The header again, off its own strip, when something above the pane
+    // got into the first reading of it (see `header_strip`).
+    let counter = geom.and_then(|g| g.counter).and_then(|c| {
+        let (x, y) = (timer.0 as i64 + c.0 as i64, timer.1 as i64 + c.1 as i64);
+        (x >= 0 && y >= 0).then_some((x as u32, y as u32, c.2, c.3))
+    });
+    let named = board.title.is_some() && board.subtitle.is_some();
+    if let Some(strip) = header_strip(counter, pane, splits_top, &letters, UP, named) {
+        let sub =
+            image::imageops::crop_imm(union_img, strip.0, strip.1, strip.2, strip.3).to_image();
+        let png = ocr::to_png(&ocr::preprocess(&sub, &pre2))?;
+        let again: Vec<ocr::Word> = ocr_engine
+            .recognize_words(&png, None, 11)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut w| {
+                w.x += strip.0 * UP;
+                w.y += strip.1 * UP;
+                w
+            })
+            .collect();
+        if let (Some(title), sub) = board::title_lines(&again, UP, timer, splits_top) {
+            let sub = sub.or(board.subtitle.take());
+            debug!(
+                "header re-read off its own strip at {},{} {}x{}: {:?} [{:?}] (the pane pass had {:?})",
+                strip.0, strip.1, strip.2, strip.3, title, sub, board.title
+            );
+            readings.game = Some(title.clone());
+            readings.category = sub.clone();
+            board.title = Some(title);
+            board.subtitle = sub;
+        }
+    }
     Ok((geom, readings, board, words))
 }
 
@@ -1625,6 +1725,21 @@ fn board_hold(marathon: bool, untracked: bool, board_lock: bool) -> Option<&'sta
 /// with nothing to file it under is dropped (`close_would_fabricate`'s
 /// `foreign_pane`).
 const FOREIGN_PANE_PASSES: u32 = 2;
+
+/// Does a header the gate holds against the tracked game read as ANOTHER
+/// game's name? Not a fragment of this one's, and not a category line
+/// standing where the title should be: "Any% Boy" is the tracked game's
+/// own second line with the first one lost, and names no game at all. On
+/// 2026-12-15 two such readings, minutes apart with good ones between
+/// (the count is cleared only by a header read FOR the game, and most of
+/// his passes that day read neither), dropped an 11:43.9 finish of run
+/// 97581 while the gate itself was clear. Dragon Warrior II, the case
+/// the count exists for, reads as a name.
+fn header_names_another(title: &str, cfg: &Config) -> bool {
+    !board::title_is_fragment_of(title, &cfg.game.name)
+        && !identity::looks_like_tracked_name(title, cfg)
+        && !board::reads_as_category(title)
+}
 
 /// The log line for a change in `pane_other_passes`, or `None` when it did
 /// not change in a way that matters: an increment up to the threshold, and
@@ -1952,10 +2067,7 @@ fn apply_identity(
     // The header reads as another game: not this one, and not a fragment of
     // it. Counted over passes running, for `close_would_fabricate`.
     let header_other = reading.against.contains(&identity::Signal::Header)
-        && title.is_some_and(|t| {
-            !board::title_is_fragment_of(t, &cfg.game.name)
-                && !identity::looks_like_tracked_name(t, cfg)
-        });
+        && title.is_some_and(|t| header_names_another(t, cfg));
     let other_before = *other_passes;
     if header_other {
         *other_passes += 1;
@@ -7210,6 +7322,66 @@ mod tests {
             ..regs
         };
         assert!(pane_rect(&low, 800, 700).1 <= 56 - 12);
+    }
+
+    /// A category line read where the title should be names no game, so it
+    /// is not counted toward dropping a closing run; another game's name is.
+    #[test]
+    fn a_category_line_for_a_title_is_not_another_game() {
+        let mut cfg = Config::for_test_with_min_final(1);
+        cfg.game.name = "Ninja Gaiden (NES)".into();
+        cfg.game.category = "Any%".into();
+        // 2026-12-15, between two good reads of his own header.
+        for t in ["Any% Boy", "Any% By", "Any% ay"] {
+            assert!(!header_names_another(t, &cfg), "{t}");
+        }
+        assert!(!header_names_another("inja Gaiden", &cfg));
+        assert!(header_names_another("Dragon Warrior II", &cfg));
+        assert!(header_names_another("Kid Klown", &cfg));
+    }
+
+    /// The header is read again off its own strip only when the pane pass's
+    /// reading of it is in doubt, and the strip starts one line above the
+    /// counter: under whatever a scene draws on the pane's top edge.
+    #[test]
+    fn the_header_strip_starts_a_line_above_the_counter_and_only_when_in_doubt() {
+        let word = |text: &str, y: u32| ocr::Word {
+            x: 500,
+            y: y * 2,
+            w: 80,
+            h: 32,
+            conf: 12.0,
+            text: text.into(),
+        };
+        // His pane inside the marathon scene, 2026-12-15: pane rectangle
+        // from y=411, sprites to y=440, title at 449, counter rectangle
+        // at 462 (31 high), first row at 500.
+        let pane = (213, 411, 414, 546);
+        let counter = Some((486, 462, 131, 31));
+        let title = word("Gaiden", 449);
+        let sprite = word("Rg", 418);
+        // Both lines read and nothing above them: no second pass.
+        assert_eq!(
+            header_strip(counter, pane, 500, std::slice::from_ref(&title), 2, true),
+            None
+        );
+        // A word where the sprites are: the strip, clear of them.
+        let strip = header_strip(counter, pane, 500, &[sprite, title.clone()], 2, true);
+        assert_eq!(strip, Some((91, 444, 520, 56)));
+        // So is a word beside the counter, past the pane's edge.
+        let beside = ocr::Word {
+            x: 615 * 2,
+            ..word("ae", 452)
+        };
+        assert_eq!(
+            header_strip(counter, pane, 500, &[beside, title.clone()], 2, true),
+            strip
+        );
+        // A header short of a line is re-read too, stray word or none.
+        assert_eq!(header_strip(counter, pane, 500, &[title], 2, false), strip);
+        // No counter placed, nothing to go by; and no room, nothing to read.
+        assert_eq!(header_strip(None, pane, 500, &[], 2, false), None);
+        assert_eq!(header_strip(counter, pane, 460, &[], 2, false), None);
     }
 
     fn regs() -> Regions {
