@@ -13,14 +13,21 @@
 # written by an older binary brings back the misread final-act gold this
 # script removes.
 #
-# Before replacing anything it compares the incoming pass with what the live
-# database holds for those days (runs, numbered runs, the span of the
-# sessions) and refuses, exit 3, when the incoming day would have fewer than
-# 90% of the existing runs or of the existing numbered runs: a pass that
-# died partway, or a binary that stopped reading a theme, must not overwrite
-# a fuller day. `--force` replaces anyway (a day whose earlier rows were
-# phantom fragments really is thinner when read right); both counts and the
-# spans are printed either way.
+# Before replacing anything it compares the incoming pass with the rows it
+# would delete (the runs of those days in the games and categories the pass
+# holds; other games' runs that day are left alone and not counted) and
+# refuses, exit 3, when the incoming day would have fewer than 90% of those
+# runs or of their numbered runs: a pass that died partway, or a binary that
+# stopped reading a theme, must not overwrite a fuller day. `--force`
+# replaces anyway (a day whose earlier rows were phantom fragments really is
+# thinner when read right); both counts and the spans are printed either way.
+#
+# It never imports into the real live database while a session there is
+# still open on (or before) the last day the VOD covers, exit 2: that is the
+# bot capturing now, and replacing the day would delete its session row and
+# the runs it has filed today. Against a copy (LIVE=...) an open session is
+# only the moment the copy was taken, so the import goes ahead; either way
+# an open session is never deleted.
 #
 # Not everything it touches is confined to those days: every finished run's
 # final-act split is set to its finish time and last-row splits on runs that
@@ -31,9 +38,11 @@
 # (.build-site.lock, the one build-site.sh holds; waits up to 120 s), so an
 # import cannot commit in the middle of a build that is reading the database
 # for the per-day feed. LIVE=<path> targets another database (a copy, for a
-# dry run). Exits 1 when the per-VOD database is missing, 2 while its session
-# is still open, 3 when the gate above refuses, 4 when the lock could not be
-# taken in time.
+# dry run); `--deploy` is then skipped with a line saying so, because
+# deploy-site.sh builds from ninja-gaiden.db whatever LIVE says. Exits 1
+# when the per-VOD database is missing, 2 while its session or the live
+# bot's is still open, 3 when the gate above refuses, 4 when the lock could
+# not be taken in time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LIVE="${LIVE:-ninja-gaiden.db}"   # override for a dry run on a copy
@@ -56,23 +65,62 @@ if [ "$open" != "0" ] || [ "$done_" = "0" ]; then
   echo "vod $id is not complete yet ($done_ closed, $open open session(s))"; exit 2
 fi
 days=$(sqlite3 "$f" "SELECT GROUP_CONCAT(DISTINCT quote(date(started_at_ms/1000,'unixepoch','localtime'))) FROM sessions")
+last_day=$(sqlite3 "$f" "SELECT MAX(date(started_at_ms/1000,'unixepoch','localtime')) FROM sessions")
 in_day="date(started_at_ms/1000,'unixepoch','localtime') IN ($days)"
+# The import's own scope: the pass's (game, category) pairs, the same as the
+# DELETEs in the transaction below. Needs the per-VOD database attached as s.
+in_pass="(game, category) IN (SELECT DISTINCT game, category FROM s.runs)"
+is_live=false
+[ "$(realpath -m -- "$LIVE")" = "$(realpath -m -- ninja-gaiden.db)" ] && is_live=true
 
-# The gate: the incoming pass against the live database's rows for the same
-# days. Spans are first session start to last session end (an open live
-# session counts to now); hours are printed to a tenth.
+# The on-air guard (2026-12-16 review). import-arcathlon.sh and
+# import-big20.sh had one and this did not: the day-wipe below took every
+# session of the VOD's dates with no run left, open or not, so a finished
+# morning VOD imported while he was live again that afternoon would delete
+# the bot's open hls session (runs.session_id has no foreign key, so the bot
+# would carry on filing runs against a dangling id, and healthcheck.sh and
+# deploy-if-live.sh would lose the open row they look for) along with the
+# runs it had filed that day. Not seen happen: the path has been quiet since
+# 2026-09-04, and the live database has one day with hls sessions of two
+# VODs. A session opened on or before the last day the VOD
+# covers can hold runs of those days, even across midnight. Exit 2, so
+# import-when-done.sh retries it every two minutes until the broadcast ends;
+# a session a crashed bot left open is closed at the bot's next start.
+if $is_live; then
+  onair=$(sqlite3 -cmd '.timeout 10000' "$LIVE" \
+    "SELECT COUNT(*) FROM sessions WHERE ended_at_ms IS NULL
+       AND date(started_at_ms/1000,'unixepoch','localtime') <= '$last_day'")
+  if [ "$onair" != "0" ]; then
+    echo "!!! $LIVE has $onair open session(s) from on or before $last_day: the bot is capturing a day this import would replace;" \
+         "import vod $id once the broadcast has ended"
+    exit 2
+  fi
+fi
+
+# The gate: the incoming pass against the rows of the live database the
+# import would delete, and so restore: the same days AND the same (game,
+# category) pairs. It counted the whole day until 2026-12-16, so on any of
+# the 101 days that also hold another game (practice, a marathon) a correct
+# Ninja Gaiden pass was measured against Ninja Gaiden plus everything else,
+# refused, and the printed remedy was --force. Spans are first session start
+# to last session end over the whole day (sessions are not per game; an open
+# live session counts to now); hours are printed to a tenth.
 hours() { printf '%d.%d h' $(($1 / 3600000)) $(($1 % 3600000 * 10 / 3600000)); }
 pct() { if [ "$2" -gt 0 ]; then echo "$(($1 * 100 / $2))%"; else echo "n/a"; fi; }
 read -r new_runs new_fin new_num new_span < <(sqlite3 -separator ' ' "$f" \
   "SELECT (SELECT COUNT(*) FROM runs), (SELECT IFNULL(SUM(outcome='finished'),0) FROM runs), (SELECT COUNT(ls_attempt) FROM runs),
           (SELECT IFNULL(MAX(ended_at_ms) - MIN(started_at_ms), 0) FROM sessions)")
-read -r old_runs old_fin old_num old_span < <(sqlite3 -separator ' ' "$LIVE" \
-  "SELECT (SELECT COUNT(*) FROM runs WHERE $in_day), (SELECT IFNULL(SUM(outcome='finished'),0) FROM runs WHERE $in_day),
-          (SELECT COUNT(ls_attempt) FROM runs WHERE $in_day),
-          (SELECT IFNULL(MAX(COALESCE(ended_at_ms, strftime('%s','now')*1000)) - MIN(started_at_ms), 0) FROM sessions WHERE $in_day)")
+read -r old_runs old_fin old_num old_span old_other < <(sqlite3 -separator ' ' "$LIVE" \
+  "ATTACH '$f' AS s;
+   SELECT (SELECT COUNT(*) FROM runs WHERE $in_day AND $in_pass),
+          (SELECT IFNULL(SUM(outcome='finished'),0) FROM runs WHERE $in_day AND $in_pass),
+          (SELECT COUNT(ls_attempt) FROM runs WHERE $in_day AND $in_pass),
+          (SELECT IFNULL(MAX(COALESCE(ended_at_ms, strftime('%s','now')*1000)) - MIN(started_at_ms), 0) FROM main.sessions WHERE $in_day),
+          (SELECT COUNT(*) FROM runs WHERE $in_day AND NOT $in_pass)")
 echo "vod $id covers $days: $new_runs runs, $new_fin finished, $new_num numbered, sessions span $(hours "$new_span")"
 echo "replacing in $LIVE: $old_runs runs, $old_fin finished, $old_num numbered, sessions span $(hours "$old_span")" \
-     "(incoming: $(pct "$new_runs" "$old_runs") of the runs, $(pct "$new_num" "$old_num") of the numbered, $(pct "$new_span" "$old_span") of the span)"
+     "(incoming: $(pct "$new_runs" "$old_runs") of the runs, $(pct "$new_num" "$old_num") of the numbered, $(pct "$new_span" "$old_span") of the span);" \
+     "$old_other run(s) of other games or categories those days are left alone"
 if [ $((new_runs * 10)) -lt $((old_runs * 9)) ] || [ $((new_num * 10)) -lt $((old_num * 9)) ]; then
   if $force; then
     echo "gate: the incoming day is thinner than the one in $LIVE; --force given, replacing anyway"
@@ -107,10 +155,15 @@ hc="${hc%, }"
 exec 9> .build-site.lock
 flock -w 120 9 || { echo "!!! could not take .build-site.lock within 120 s (a site build stuck?); not importing"; exit 4; }
 
-# SQL on STDIN with -bail, never as an argument: given SQL as an argument the
-# CLI keeps going after a runtime error (reaching the COMMIT, making the
-# day-wipe DELETEs permanent) and still exits 0. On stdin with -bail it stops
-# at the error, the transaction rolls back, and the exit code is non-zero.
+# SQL on stdin, so -bail is required: WITHOUT it the CLI reports an error on
+# stdin and carries on with the next statement, reaching the COMMIT and
+# making the day-wipe DELETEs permanent (it does exit 1 at the end). With
+# -bail it stops at the error, the transaction rolls back when the
+# connection closes, and the exit is non-zero. SQL given as one argument
+# stops at its first error without -bail. This comment said the opposite
+# until 2026-12-16; checked then with sqlite3 3.54.1 on a scratch table
+# (BEGIN; DELETE; a failing INSERT; COMMIT): stdin without -bail emptied the
+# table, stdin with -bail and the argument form both left it whole.
 sqlite3 -bail "$LIVE" <<SQL
   PRAGMA busy_timeout = 20000;
   BEGIN IMMEDIATE;
@@ -135,8 +188,11 @@ sqlite3 -bail "$LIVE" <<SQL
   DELETE FROM runs WHERE date(started_at_ms/1000,'unixepoch','localtime') IN ($days)
     AND (game, category) IN (SELECT DISTINCT game, category FROM s.runs);
   -- A session only goes if nothing of it survived the delete above; a
-  -- marathon session shares the day and must keep its rows.
+  -- marathon session shares the day and must keep its rows. And never an
+  -- open one: that is a bot capturing (the guard above refuses the real
+  -- database then; in a copy it is the moment the copy was taken).
   DELETE FROM sessions WHERE date(started_at_ms/1000,'unixepoch','localtime') IN ($days)
+    AND ended_at_ms IS NOT NULL
     AND id NOT IN (SELECT session_id FROM runs WHERE session_id IS NOT NULL);
   INSERT INTO sessions (started_at_ms, ended_at_ms, source, label, tag, frames, parsed, probing, relocks, counter_reads, events, vod_id, vod_created_at_ms)
     SELECT started_at_ms, ended_at_ms, source, label, tag, $hc FROM s.sessions ORDER BY id;
@@ -200,6 +256,14 @@ SQL
 exec 9>&-
 echo "now in $LIVE for $days: $(sqlite3 "$LIVE" "SELECT COUNT(*)||' runs, '||SUM(outcome='finished')||' finished, '||COUNT(ls_attempt)||' numbered, best '||IFNULL(printf('%d:%05.2f', MIN(final_time_ms)/60000, (MIN(final_time_ms)%60000)/1000.0), '-') FROM runs WHERE date(started_at_ms/1000,'unixepoch','localtime') IN ($days)")"
 
+# deploy-site.sh builds from ninja-gaiden.db whatever LIVE says, so a
+# rehearsal on a copy must not publish: the site would show none of what was
+# just rehearsed. import-marathons.sh has skipped it the same way since it
+# was written.
+if $deploy && ! $is_live; then
+  echo "--deploy ignored: LIVE is $LIVE, and the site is built from ninja-gaiden.db"
+  deploy=false
+fi
 if $deploy; then
   ./scripts/deploy-site.sh
 fi

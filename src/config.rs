@@ -1122,6 +1122,78 @@ mod tests {
         Config::load(&root.join("live.toml")).expect("live.toml");
     }
 
+    /// The config scripts/backfill-vods.sh writes parses, and reads Ninja
+    /// Gaiden the way live.toml does: its passes replace live's rows of that
+    /// game (import-vod.sh), and by 2026-12-16 it had drifted to the glyph
+    /// reader, the default illegible_reset_count and no arcathlon-ng layout.
+    /// The script runs against a stand-in binary that only keeps the config
+    /// it was handed. Skips, saying so, where bash is missing.
+    #[test]
+    fn backfill_config_parses_and_follows_live() {
+        let ok = std::process::Command::new("bash")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !ok {
+            eprintln!("bash not installed; skipping");
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        std::fs::create_dir_all(d.join("target/release")).unwrap();
+        std::fs::copy(
+            root.join("scripts/backfill-vods.sh"),
+            d.join("scripts/backfill-vods.sh"),
+        )
+        .unwrap();
+        std::fs::copy(root.join("live.toml"), d.join("live.toml")).unwrap();
+        let bin = d.join("target/release/ngtwitchtimer");
+        std::fs::write(
+            &bin,
+            format!("#!/usr/bin/env bash\ncp \"$2\" {}/kept.toml\n", d.display()),
+        )
+        .unwrap();
+        std::process::Command::new("chmod")
+            .arg("+x")
+            .arg(&bin)
+            .status()
+            .unwrap();
+        let out = std::process::Command::new("bash")
+            .arg(d.join("scripts/backfill-vods.sh"))
+            .arg("2959609802")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cfg = Config::load(&d.join("kept.toml")).expect("the backfill config");
+        let live = Config::load(&root.join("live.toml")).unwrap();
+        assert_eq!(cfg.timer.reader, live.timer.reader);
+        assert_eq!(
+            cfg.detection.illegible_reset_count,
+            live.detection.illegible_reset_count
+        );
+        assert_eq!(cfg.detection.min_final_ms, live.detection.min_final_ms);
+        assert_eq!(cfg.stream.fps, live.stream.fps);
+        assert_eq!(cfg.database.path, "backfill-db/vod-2959609802.db");
+        for name in ["ng-theme", "arcathlon-ng"] {
+            let mine = cfg.layouts.iter().find(|l| l.name == name);
+            let theirs = live.layouts.iter().find(|l| l.name == name).unwrap();
+            assert_eq!(
+                format!("{mine:?}"),
+                format!("{:?}", Some(theirs)),
+                "layout {name}"
+            );
+        }
+        // Only the two Ninja Gaiden layouts: the Big 20 ones are for other
+        // games, and this config tracks Ninja Gaiden alone.
+        assert_eq!(cfg.layouts.len(), 2);
+    }
+
     /// Every commented-out `# field = value` in the example is a real field
     /// with a value that parses and validates: with them all switched on, the
     /// example still loads. Unknown fields are rejected, so a field that was

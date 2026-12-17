@@ -364,3 +364,272 @@ fn a_marathon_board_explains_a_silent_session_only_while_it_is_up() {
     assert!(stuck.starts_with("FAIL"), "{stuck}");
     assert!(stuck.contains("suspended recording for 6 h"), "{stuck}");
 }
+
+/// The tables import-vod.sh and merge-backfill.sh read and write, as
+/// src/db.rs creates them (with the VOD columns later binaries add).
+const SCHEMA: &str = "
+  CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, game TEXT NOT NULL, category TEXT NOT NULL,
+    attempt_number INTEGER NOT NULL, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER NOT NULL,
+    outcome TEXT NOT NULL, reset_reason TEXT, final_time_ms INTEGER, last_timer_ms INTEGER,
+    session_id INTEGER, ls_attempt INTEGER);
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE splits (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, act_index INTEGER NOT NULL,
+    act_name TEXT NOT NULL, cumulative_ms INTEGER NOT NULL, segment_ms INTEGER);
+  CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER,
+    source TEXT NOT NULL, label TEXT NOT NULL, tag TEXT, frames INTEGER, parsed INTEGER, probing INTEGER,
+    relocks INTEGER, counter_reads INTEGER, events TEXT, vod_id TEXT, vod_created_at_ms INTEGER);";
+
+/// 2026-12-01T12:00:00Z: an hour either side stays on one local date in
+/// any timezone the tests could run in, so "the day" is the same for all.
+const NOON: i64 = 1_796_126_400_000;
+
+fn sql(db: &Path, sql: &str) -> String {
+    let o = Command::new("sqlite3")
+        .arg(db)
+        .arg(sql)
+        .output()
+        .expect("sqlite3 runs");
+    assert!(o.status.success(), "{}", text(&o));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// `n` resets of `game` from `at` a minute apart, in session `session`.
+fn runs(game: &str, n: usize, at: i64, session: i64) -> String {
+    (0..n as i64)
+        .map(|i| {
+            let s = at + i * 60_000;
+            format!(
+                "INSERT INTO runs (game, category, attempt_number, started_at_ms, ended_at_ms, outcome, session_id)
+                 VALUES ('{game}', 'Any%', 0, {s}, {}, 'reset', {session});",
+                s + 30_000
+            )
+        })
+        .collect()
+}
+
+/// A scratch tree for import-vod.sh: the real script, stand-ins for
+/// fill-run-numbers.sh and for deploy-site.sh (which only notes that it was
+/// called), the "live" database `live_sql` fills, and a completed per-VOD
+/// database `vod_sql` fills, as vod 77.
+struct Import {
+    dir: tempfile::TempDir,
+}
+
+impl Import {
+    fn new(live_sql: &str, vod_sql: &str) -> Import {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::create_dir_all(d.join("scripts")).unwrap();
+        fs::create_dir_all(d.join("backfill-db")).unwrap();
+        fs::copy(
+            repo().join("scripts/import-vod.sh"),
+            d.join("scripts/import-vod.sh"),
+        )
+        .unwrap();
+        for (name, body) in [
+            ("fill-run-numbers.sh", "exit 0".to_string()),
+            (
+                "deploy-site.sh",
+                format!("echo deployed >> {}/deploy.log", d.display()),
+            ),
+        ] {
+            let p = d.join("scripts").join(name);
+            fs::write(&p, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
+            Command::new("chmod").arg("+x").arg(&p).status().unwrap();
+        }
+        sql(&d.join("ninja-gaiden.db"), &format!("{SCHEMA}{live_sql}"));
+        sql(
+            &d.join("backfill-db/vod-77.db"),
+            &format!("{SCHEMA}{vod_sql}"),
+        );
+        Import { dir }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn run(&self, live: Option<&str>, args: &[&str]) -> Output {
+        let mut c = Command::new("bash");
+        c.arg(self.path().join("scripts/import-vod.sh"))
+            .arg("77")
+            .args(args)
+            .env_remove("LIVE");
+        if let Some(l) = live {
+            c.env("LIVE", l);
+        }
+        c.output().unwrap()
+    }
+
+    fn count(&self, db: &str, what: &str) -> String {
+        sql(&self.path().join(db), what)
+    }
+}
+
+/// The per-VOD pass both import tests land: one closed session of vod 77
+/// at 10:00 with `n` Ninja Gaiden resets.
+fn vod_pass(n: usize) -> String {
+    let s = NOON - 7_200_000;
+    format!(
+        "INSERT INTO sessions (id, started_at_ms, ended_at_ms, source, label) VALUES (1, {s}, {}, 'vod', 'vod 77');{}",
+        s + 3_600_000,
+        runs("Ninja Gaiden (NES)", n, s + 60_000, 1)
+    )
+}
+
+/// The bot is live (an hls session open since 11:00 with a run filed) on the
+/// day vod 77 covers. Against the real database the import refuses, exit 2,
+/// and touches nothing: the day-wipe used to take the open session's row
+/// and today's runs with it (2026-12-16 review). Against a copy the import
+/// goes ahead, but the open session is never deleted, and `--deploy` is
+/// skipped because deploy-site.sh would publish the real database.
+#[test]
+fn import_vod_never_replaces_the_day_the_bot_is_capturing() {
+    if !have("bash") || !have("sqlite3") || !have("flock") {
+        return;
+    }
+    let live = format!(
+        "INSERT INTO sessions (id, started_at_ms, ended_at_ms, source, label) VALUES (5, {}, {}, 'hls', 'arcus');
+         INSERT INTO sessions (id, started_at_ms, ended_at_ms, source, label) VALUES (6, {}, NULL, 'hls', 'arcus');{}{}",
+        NOON - 7_200_000,
+        NOON - 3_700_000,
+        NOON - 3_600_000,
+        runs("Ninja Gaiden (NES)", 4, NOON - 7_000_000, 5),
+        runs("Ninja Gaiden (NES)", 1, NOON - 3_000_000, 6),
+    );
+    let t = Import::new(&live, &vod_pass(5));
+    let o = t.run(None, &["--deploy"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("the bot is capturing"), "{}", text(&o));
+    assert_eq!(t.count("ninja-gaiden.db", "SELECT COUNT(*) FROM runs"), "5");
+    assert_eq!(
+        t.count("ninja-gaiden.db", "SELECT GROUP_CONCAT(id) FROM sessions"),
+        "5,6"
+    );
+    assert!(!t.path().join("deploy.log").exists());
+
+    fs::copy(t.path().join("ninja-gaiden.db"), t.path().join("copy.db")).unwrap();
+    let o = t.run(Some("copy.db"), &["--deploy"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("--deploy ignored"), "{}", text(&o));
+    assert!(!t.path().join("deploy.log").exists());
+    // The closed session is replaced by the pass's; the open one stays.
+    assert_eq!(
+        t.count(
+            "copy.db",
+            "SELECT GROUP_CONCAT(source || ':' || (ended_at_ms IS NULL), ' ') FROM (SELECT * FROM sessions ORDER BY id)"
+        ),
+        "hls:1 vod:0"
+    );
+    // The day's five Ninja Gaiden runs (the open session's one among them,
+    // as a real import after the broadcast would) are the pass's five now.
+    assert_eq!(t.count("copy.db", "SELECT COUNT(*) FROM runs"), "5");
+    // The real database was not the target and is as it was.
+    assert_eq!(t.count("ninja-gaiden.db", "SELECT COUNT(*) FROM runs"), "5");
+}
+
+/// The thinner-pass gate measures the pass against the rows it would
+/// replace, not the whole day. Here the day also holds 30 runs of another
+/// game, which the import leaves alone: a full Ninja Gaiden pass lands
+/// (before 2026-12-16 it was 5 of 35, refused, and --force was the advice)
+/// and the other game keeps its rows; a pass with fewer Ninja Gaiden runs
+/// than the day held is still refused, exit 3, and changes nothing.
+#[test]
+fn import_vod_gate_counts_only_the_rows_it_replaces() {
+    if !have("bash") || !have("sqlite3") || !have("flock") {
+        return;
+    }
+    let live = format!(
+        "INSERT INTO sessions (id, started_at_ms, ended_at_ms, source, label) VALUES (5, {}, {}, 'hls', 'arcus');{}{}",
+        NOON - 7_200_000,
+        NOON + 3_600_000,
+        runs("Ninja Gaiden (NES)", 5, NOON - 7_000_000, 5),
+        runs("Crystalis", 30, NOON - 1_800_000, 5),
+    );
+    let full = Import::new(&live, &vod_pass(5));
+    let o = full.run(None, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("30 run(s) of other games"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(
+        full.count(
+            "ninja-gaiden.db",
+            "SELECT GROUP_CONCAT(game || ':' || n, ' ') FROM (SELECT game, COUNT(*) n FROM runs GROUP BY game ORDER BY game)"
+        ),
+        "Crystalis:30 Ninja Gaiden (NES):5"
+    );
+
+    let thin = Import::new(&live, &vod_pass(3));
+    let o = thin.run(None, &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(
+        text(&o).contains("replacing in ninja-gaiden.db: 5 runs"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(
+        thin.count("ninja-gaiden.db", "SELECT COUNT(*) FROM runs"),
+        "35"
+    );
+}
+
+/// merge-backfill.sh --swap drops every marathon and Big 20 import, so it
+/// refuses without NG_MERGE_SWAP_LOSSY=1, and with it while the bot or its
+/// supervisor runs (a stand-in pgrep says one does: the real one would
+/// answer for whatever this machine runs). Either way it refuses before
+/// building anything and leaves the live database alone.
+#[test]
+fn merge_backfill_swap_refuses_unless_asked_and_the_bot_is_stopped() {
+    if !have("bash") || !have("sqlite3") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fs::create_dir_all(d.join("scripts")).unwrap();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::copy(
+        repo().join("scripts/merge-backfill.sh"),
+        d.join("scripts/merge-backfill.sh"),
+    )
+    .unwrap();
+    fs::write(d.join("bin/pgrep"), "#!/usr/bin/env bash\nexit 0\n").unwrap();
+    Command::new("chmod")
+        .arg("+x")
+        .arg(d.join("bin/pgrep"))
+        .status()
+        .unwrap();
+    let db = d.join("ninja-gaiden.db");
+    sql(&db, &format!("{SCHEMA}{}", vod_pass(2)));
+    let before = fs::read(&db).unwrap();
+    let swap = |lossy: bool| {
+        let mut c = Command::new("bash");
+        c.arg(d.join("scripts/merge-backfill.sh"))
+            .arg("--swap")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    d.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env_remove("NG_MERGE_SWAP_LOSSY");
+        if lossy {
+            c.env("NG_MERGE_SWAP_LOSSY", "1");
+        }
+        c.output().unwrap()
+    };
+
+    let o = swap(false);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("NG_MERGE_SWAP_LOSSY=1"), "{}", text(&o));
+    let o = swap(true);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("is running"), "{}", text(&o));
+
+    assert!(!d.join("ninja-gaiden-merged.db").exists());
+    assert_eq!(fs::read(&db).unwrap(), before);
+}

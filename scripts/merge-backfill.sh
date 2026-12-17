@@ -4,8 +4,20 @@
 # broadcast day is NOT covered by a VOD. Output: ninja-gaiden-merged.db.
 #
 #   ./scripts/merge-backfill.sh            # build ninja-gaiden-merged.db
-#   ./scripts/merge-backfill.sh --swap     # ...and swap it in for ninja-gaiden.db
-#                                          #   (stop the live bot first!)
+#   NG_MERGE_SWAP_LOSSY=1 ./scripts/merge-backfill.sh --swap
+#                                          # ...and swap it in for ninja-gaiden.db
+#
+# --swap is LOSSY and refuses unless NG_MERGE_SWAP_LOSSY=1 is set, and
+# refuses outright while the live bot or its supervisor is running (stop the
+# supervisor, not just the bot: run-live.sh restarts it after 15 s). This
+# script predates the marathon and Big 20 imports, and the rebuild keeps only
+# backfill-db/vod-*.db and the live database's hls/file sessions on days no
+# VOD covers. As of 2026-12-16 that drops the 122 source = 'vod' sessions
+# import-arcathlon.sh and import-big20.sh landed (none of them is in
+# backfill-db/), every other game's live runs on a VOD-covered day, and every
+# session's vod_id (not copied), after which import-arcathlon.sh's ownership
+# test matches nothing. Building ninja-gaiden-merged.db without --swap is
+# harmless and still allowed; to land days, use import-vod.sh.
 #
 # Attempt numbers are renumbered in chronological order. Settings (game,
 # category, ls_sob_ms, ...) are copied from the live db.
@@ -21,6 +33,22 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 LIVE=ninja-gaiden.db
 OUT=ninja-gaiden-merged.db
+
+# Refuse a swap before building anything, not after the whole merge.
+# The patterns are bracketed so they cannot match the shell running them.
+if [ "${1:-}" = "--swap" ]; then
+  if [ "${NG_MERGE_SWAP_LOSSY:-}" != 1 ]; then
+    echo "!!! --swap replaces $LIVE with a rebuild that drops every marathon and Big 20 import, other games'" >&2
+    echo "    runs on VOD-covered days and all VOD ids (see the header). Land days with import-vod.sh;" >&2
+    echo "    set NG_MERGE_SWAP_LOSSY=1 only if losing those is intended. Nothing was built or swapped." >&2
+    exit 1
+  fi
+  if pgrep -f 'ngtwitchtimer --config live\.toml ru[n]' >/dev/null || pgrep -f 'scripts/run-live\.s[h]' >/dev/null; then
+    echo "!!! the live bot or its supervisor is running; --swap would move the database (and delete its WAL)" >&2
+    echo "    out from under it. Stop the supervisor first. Nothing was built or swapped." >&2
+    exit 1
+  fi
+fi
 rm -f "$OUT" "$OUT-wal" "$OUT-shm"
 
 # Fresh schema from the live db (tables only, no data), plus scratch columns
