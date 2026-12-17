@@ -204,7 +204,12 @@ any day with a session still open are never closed. `history.json` and
   the world record). `source` is `"layout"` when the value was read off the
   LiveSplit layout's own reference rows, which he keeps current, and
   `"config"` when it is the deployment's configured value standing in until
-  the layout has been read. Only what the bot itself holds: the speedrun.com
+  the layout has been read. The season entry can be absent: in a configured
+  season it is listed only once the layout's own row has been read since the
+  season began (the configured baseline is from before it and does not
+  count), so do not index `records` by position, and take the season's best
+  tracked finish from `latest.json`'s `records.season_best_ms` or the day files
+  meanwhile. Only what the bot itself holds: the speedrun.com
   values the site build merges into `report.json`'s `references` when the
   config has no WR or lifetime PB of its own are *not* in the manifest.
 - `last_transition` — the bot's most recent state-machine transition,
