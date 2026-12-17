@@ -861,7 +861,15 @@ fn reset_at(full: &[&Pass], settled: &[Vec<(usize, i64)>]) -> Option<usize> {
                 .filter(|(at, _)| *at >= k)
                 .all(|(_, v)| row.iter().any(|(at, w)| *at < k && w == v))
         });
-        return nothing_new.then_some(k);
+        // A pass that fails this is passed over, not the end of the search:
+        // on 2960511150 two rows that had each settled on a misreading
+        // ("1:51:38", "4:15:38") read right together seven minutes in,
+        // before a game was finished. That looked like two rows going back,
+        // everything he then played was "new", and the search stopped there,
+        // four hours short of the reset it was written for.
+        if nothing_new {
+            return Some(k);
+        }
     }
     None
 }
@@ -1319,6 +1327,22 @@ mod tests {
         // An hour of the reset board changes nothing.
         passes.extend((1..60).map(|k| timed((n + k) * 60_000, &COMPARISONS)));
         let (_, rows) = read_board(&passes, &Rosters::default());
+        assert_eq!(rows[4].last, mins(49, 30));
+        assert_eq!(rows[5].last, mins(59, 0));
+
+        // Two rows that settled on a misreading before anything was played,
+        // then read right on one pass: they "went back" with no row holding
+        // a result, and the games that follow are all new. Not the reset,
+        // and not the end of looking for it (2960511150, four right rows
+        // "the board does not account for" and a night's import refused).
+        let mut early = passes.clone();
+        for p in &mut early[2..8] {
+            p.board.rows[3].cells = vec!["10:00".into(), "40:08".into()];
+            p.board.rows[5].cells = vec!["10:00".into(), "1:00:08".into()];
+        }
+        early[0].board.rows[3].cells = vec!["10:00".into(), "40:08".into()];
+        early[0].board.rows[5].cells = vec!["10:00".into(), "1:00:08".into()];
+        let (_, rows) = read_board(&early, &Rosters::default());
         assert_eq!(rows[4].last, mins(49, 30));
         assert_eq!(rows[5].last, mins(59, 0));
 
