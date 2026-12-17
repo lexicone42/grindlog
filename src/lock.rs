@@ -36,6 +36,11 @@
 //!
 //! A single configured layout is locked from the start and never let go:
 //! there is nothing to probe for.
+//!
+//! Beside it, `Judge`: what the unnamed-pane judge remembers across locks
+//! (when it last let one go, the layout it shunned, whether the lock in
+//! force is its own choice), which decides when `LockState::pane_named`
+//! may let a timer-granted lock go.
 
 /// Which layout holds the lock, and by what right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,8 +382,6 @@ impl LockState {
         None
     }
 
-    /// One frame passed: a board-granted lock with no marathon in force
-    /// `board_hold_ms` after the grant is let go.
     /// One pane pass under the lock: did the pane name anything? Three in a
     /// row that named nothing let a timer-granted lock go. On 2026-10-19 the
     /// Ninja Gaiden layout locked on Pac-Mania's timer seven seconds into
@@ -416,6 +419,8 @@ impl LockState {
         false
     }
 
+    /// One frame passed: a board-granted lock with no marathon in force
+    /// `board_hold_ms` after the grant is let go.
     pub fn tick(&mut self, t: i64, marathon_active: bool) -> Option<Unlock> {
         match self.lock {
             Lock::Board { since_ms, .. }
@@ -435,13 +440,237 @@ impl LockState {
     }
 }
 
+/// How long after a timer-granted lock was let go for a pane naming nothing
+/// before that judge sits again: the vote's memory, so a pane nothing can
+/// read costs one re-probe a quarter hour and not one every three passes.
+pub const UNNAMED_AGAIN_MS: i64 = 15 * 60 * 1000;
+
+/// How long a pane has to have named nothing before the judge counts passes.
+pub const UNNAMED_SPAN_MS: i64 = 2 * 60 * 1000;
+
+/// How long a pane named by anything stays known to the judge: the vote's
+/// memory. Double Dragon II's header reads in pieces for stretches longer
+/// than five minutes, and the judge let the right layout go in the middle
+/// of a run; a pane that named a game within the quarter hour is known.
+pub const NAMED_HOLD_MS: i64 = 15 * 60 * 1000;
+
+/// How long the judge's own choice has to have named nothing before the
+/// layout it let go is no longer shunned for it (`Judge::unnamed`).
+const SHUN_LIFT_MS: i64 = 60_000;
+
+/// What the unnamed-pane judge remembers between pane passes. `LockState`
+/// counts the passes running that named nothing and lets the lock go on
+/// the third; this is everything around that count which outlives a
+/// single lock: when the judge last let one go and which layout it
+/// shunned, since when the pane has named nothing, whether the lock in
+/// force is the judge's own choice, and when anything was last named.
+/// Five loose variables in the run loop until 2026-12-16, written in one
+/// block of it and read in three; here so the transitions can be tested.
+///
+/// The judge's choice is set when it lets a lock go, not when the next
+/// lock is granted, so that it applies to whatever lock the re-probe
+/// grants next — that is the point of it (see `chosen_at`).
+#[derive(Debug, Clone)]
+pub struct Judge {
+    /// When a timer-granted lock was last let go for a pane naming
+    /// nothing: a pane nothing can read must not churn the lock every
+    /// three passes.
+    released_t: i64,
+    /// The layout let go that way, shunned by the next lock's choice among
+    /// the layouts that fit the timer for the same quarter hour: the
+    /// re-probe picked the same layout back by its rows ("explains the
+    /// timer too, and its splits column reads more rows") while the pane
+    /// that reads "Pac-Mania (NES)" was an unnamed fit on that pass.
+    shunned: Option<(usize, i64)>,
+    /// When the pane under this lock first named nothing: the judge counts
+    /// passes only after two minutes of it, since the unsettled pane reads
+    /// every ten seconds and three of them at a broadcast's first scene are
+    /// no verdict on the tracked game's own layout.
+    unnamed_since: Option<i64>,
+    /// When the judge put the lock where it is: a layout the judge chose
+    /// has to prove itself, so on it a pass with no title read counts
+    /// against as well — "default", chosen for Double Dragon II's pane,
+    /// read its timer on every frame of two attempts and no title at all
+    /// for ten minutes, and a no-title pass being no evidence, the judge
+    /// never moved on.
+    chose_t: Option<i64>,
+    /// When the pane under the lock last named anything. A pass with no
+    /// title read is no evidence either way, and a pane named within the
+    /// last quarter hour (`NAMED_HOLD_MS`) is known: the judge fired
+    /// mid-run on the right layout whenever three passes missed the header
+    /// line, and each release cost a probe and sometimes a run.
+    last_named_t: i64,
+    /// Whether the shun and the throttle have been lifted since the pane
+    /// last named anything. The lift is the rescue from one bad choice;
+    /// without this it was taken again on every hop, so two layouts that
+    /// both fit a timer whose pane nothing names traded the lock every
+    /// 2m36s–2m40s instead of once a quarter hour: R.C. Pro-Am, read whole
+    /// and named by nothing until `assets/games.toml` listed it, cost 59
+    /// such lifts and 60 releases on 2026-11-02 and 61 and 62 on 11-04
+    /// (UTC days of `logs/live.log`), a probe and a dozen log lines each.
+    lifted: bool,
+    /// When the stream last went offline, until the next frame says how
+    /// long it was gone.
+    offline_at: Option<i64>,
+}
+
+/// What `Judge::unnamed` decided on a pass that counted against the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Against {
+    /// The shun on the layout let go before was lifted on this pass, and
+    /// the quarter-hour throttle with it.
+    pub lifted: bool,
+    /// The pass may not let the lock go: the judge sat within the quarter
+    /// hour, or the pane has named nothing for under two minutes. What
+    /// `LockState::pane_named` is given.
+    pub hold: bool,
+}
+
+impl Default for Judge {
+    fn default() -> Self {
+        Judge {
+            released_t: i64::MIN / 2,
+            shunned: None,
+            unnamed_since: None,
+            chose_t: None,
+            last_named_t: i64::MIN / 2,
+            lifted: false,
+            offline_at: None,
+        }
+    }
+}
+
+impl Judge {
+    /// The layout the probe's choice among the fits passes over at `t`:
+    /// the one last let go for naming nothing, for a quarter hour.
+    pub fn shunned(&self, t: i64) -> Option<usize> {
+        self.shunned
+            .filter(|(_, since)| t - since < UNNAMED_AGAIN_MS)
+            .map(|(l, _)| l)
+    }
+
+    /// The shunned layout however long ago, for the judge's log line.
+    pub fn shun(&self) -> Option<usize> {
+        self.shunned.map(|(l, _)| l)
+    }
+
+    /// When the judge let go the lock that the one in force replaced, while
+    /// nothing has been named since: the lock in force is its choice.
+    pub fn chosen_at(&self) -> Option<i64> {
+        self.chose_t
+    }
+
+    /// When the pane last named anything (`i64::MIN / 2` before it ever
+    /// has). The held close reads it too: a close just after a lock switch
+    /// is held for a pane pass only while nothing has named the pane since.
+    pub fn last_named_at(&self) -> i64 {
+        self.last_named_t
+    }
+
+    /// Since when the pane has named nothing on a pass that counted.
+    pub fn unnamed_since(&self) -> Option<i64> {
+        self.unnamed_since
+    }
+
+    /// Whether a pass that named nothing counts against the layout.
+    /// Evidence only: a pass that read a title and named nothing, with
+    /// nothing named for a quarter hour, counts against it; a pass with no
+    /// title read, or soon after a name, is no evidence either way and
+    /// neither counts nor resets — except on the judge's own choice, which
+    /// has to prove itself. A foreign-named run in progress on this layout
+    /// (`run_named`) is a pane that has been named, whatever its header
+    /// reads between the passes; Double Dragon II's read in pieces for
+    /// twelve minutes between two attempts.
+    pub fn against(&self, title_read: bool, run_named: bool, t: i64) -> bool {
+        (title_read || self.chose_t.is_some())
+            && !run_named
+            && t - self.last_named_t >= NAMED_HOLD_MS
+    }
+
+    /// A pass that named something: the pane is known, the unnamed clock
+    /// stops, and the lock in force is no longer only the judge's choice.
+    pub fn named(&mut self, t: i64) {
+        self.last_named_t = t;
+        self.unnamed_since = None;
+        self.chose_t = None;
+        self.lifted = false;
+    }
+
+    /// The stream went offline; its last frame was at `t`. A poll that
+    /// finds it still offline says so again, and the first time stands.
+    pub fn offline(&mut self, t: i64) {
+        self.offline_at.get_or_insert(t);
+    }
+
+    /// A frame at `t`. After a stream gone a quarter hour or more the judge
+    /// starts fresh: by then the throttle, the shun's place in the probe
+    /// and the named hold have run out on their own, but the judge's
+    /// choice, the unnamed clock, the shun's lift and the lift's flag have
+    /// no clock, and on 2026-11-20 the first pass of a broadcast was judged
+    /// as the judge's choice "chosen 58264s ago", unnamed since the night
+    /// before. A shorter drop is the same broadcast, and a choice the judge
+    /// made before it still has to prove itself after (the marathon
+    /// tracker's grace across a drop is a quarter hour too).
+    pub fn resume(&mut self, t: i64) {
+        if let Some(off) = self.offline_at.take() {
+            if t - off >= UNNAMED_AGAIN_MS {
+                *self = Judge::default();
+            }
+        }
+    }
+
+    /// A pass that counted against the layout `active`. The throttle is
+    /// read before the shun can lift it, so the lifting pass itself still
+    /// holds.
+    pub fn unnamed(&mut self, active: usize, t: i64) -> Against {
+        let recently = t - self.released_t < UNNAMED_AGAIN_MS;
+        if self.unnamed_since.is_none() {
+            self.unnamed_since = Some(t);
+        }
+        // The layout the judge put the lock on is no better: its pane reads
+        // titles and names nothing too, a minute in. The shun is lifted, so
+        // a lock lost from here (the timer dark under crops not drawn for
+        // this pane) goes back by rows at once instead of after the quarter
+        // hour; on 2026-10-19 that quarter hour under "default" cost two
+        // Double Dragon II attempts and forty minutes. Once until the pane
+        // names something (`lifted`): after that the hops are once a
+        // quarter hour, as the throttle says.
+        let lifted = !self.lifted
+            && self
+                .shunned
+                .is_some_and(|(l, since)| l != active && t - since >= SHUN_LIFT_MS);
+        if lifted {
+            self.lifted = true;
+            self.shunned = None;
+            // And the judge may move the lock on at once: this layout read
+            // Double Dragon II's timer on every frame of two attempts while
+            // its pane named nothing, and nothing may start on an unnamed
+            // foreign pane, so the quarter hour it would otherwise have held
+            // the lock recorded nothing.
+            self.released_t = i64::MIN / 2;
+        }
+        let too_soon = self.unnamed_since.is_some_and(|s| t - s < UNNAMED_SPAN_MS);
+        Against {
+            lifted,
+            hold: recently || too_soon,
+        }
+    }
+
+    /// The judge let the lock on `layout` go at `t`: it sits again only
+    /// after the quarter hour, the layout is shunned for as long, and the
+    /// next lock granted is the judge's choice.
+    pub fn released(&mut self, layout: usize, t: i64) {
+        self.released_t = t;
+        self.shunned = Some((layout, t));
+        self.unnamed_since = None;
+        self.chose_t = Some(t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Three pane passes naming nothing let a timer-granted lock go; a pass
-    /// that names something starts the count over, and a board-granted lock
-    /// is never judged this way.
     #[test]
     fn a_board_lock_is_dropped_at_once_when_asked() {
         let mut s = st(3);
@@ -452,6 +681,9 @@ mod tests {
         assert!(!s.drop_board());
     }
 
+    /// Three pane passes naming nothing let a timer-granted lock go; a pass
+    /// that names something starts the count over, and a board-granted lock
+    /// is never judged this way.
     #[test]
     fn a_pane_naming_nothing_three_times_lets_a_timer_lock_go() {
         let mut s = st(3);
@@ -703,5 +935,194 @@ mod tests {
         s.grant_timer(0, (0, 0));
         assert_eq!(s.need(0, 0), 5);
         assert_eq!(s.need(3, 0), 10);
+    }
+
+    const MIN: i64 = 60_000;
+
+    /// One pane pass as the frame loop runs it: the judge's verdict, then
+    /// the lock's count. True when the lock was let go.
+    fn pass(j: &mut Judge, s: &mut LockState, active: usize, named: bool, t: i64) -> bool {
+        let against = j.against(true, false, t);
+        if named {
+            j.named(t);
+            s.pane_named(true);
+        } else if against {
+            let v = j.unnamed(active, t);
+            if let Some(Unlock::Unnamed { .. }) = s.pane_named(v.hold) {
+                j.released(active, t);
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_pane_named_within_the_quarter_hour_is_not_judged() {
+        let mut j = Judge::default();
+        // Nothing ever named: a pass that read a title counts, one that
+        // read none does not, nor one during a foreign-named run.
+        assert!(j.against(true, false, 0));
+        assert!(!j.against(false, false, 0));
+        assert!(!j.against(true, true, 0));
+        j.named(10 * MIN);
+        assert!(!j.against(true, false, 10 * MIN + NAMED_HOLD_MS - 1));
+        assert!(j.against(true, false, 10 * MIN + NAMED_HOLD_MS));
+        assert_eq!(j.last_named_at(), 10 * MIN);
+        assert_eq!(j.unnamed_since(), None);
+    }
+
+    #[test]
+    fn the_judge_counts_after_two_minutes_and_sits_once_a_quarter_hour() {
+        let mut j = Judge::default();
+        let mut s = st(3);
+        s.grant_timer(0, (0, 0));
+        // The first two minutes of a pane naming nothing are no verdict.
+        for i in 0..12 {
+            assert!(!pass(&mut j, &mut s, 0, false, i * 10_000));
+        }
+        assert_eq!(j.unnamed_since(), Some(0));
+        // Then three passes let it go, and the layout is shunned.
+        assert!(!pass(&mut j, &mut s, 0, false, 2 * MIN));
+        assert!(!pass(&mut j, &mut s, 0, false, 2 * MIN + 10_000));
+        assert!(pass(&mut j, &mut s, 0, false, 2 * MIN + 20_000));
+        let out = 2 * MIN + 20_000;
+        assert_eq!(j.shunned(out), Some(0));
+        assert_eq!(j.shunned(out + UNNAMED_AGAIN_MS - 1), Some(0));
+        assert_eq!(j.shunned(out + UNNAMED_AGAIN_MS), None);
+        assert_eq!(j.shun(), Some(0));
+        assert_eq!(j.chosen_at(), Some(out));
+        assert_eq!(j.unnamed_since(), None);
+        // The same layout back (one fit): it is not let go again within the
+        // quarter hour, however long its pane names nothing.
+        s.grant_timer(0, (0, 0));
+        let mut t = out + 10_000;
+        while t < out + UNNAMED_AGAIN_MS {
+            assert!(!pass(&mut j, &mut s, 0, false, t), "at {t}");
+            t += 10_000;
+        }
+        // A pass after it counts: the count was zeroed on every held pass.
+        assert!(!pass(&mut j, &mut s, 0, false, t));
+        assert!(!pass(&mut j, &mut s, 0, false, t + 10_000));
+        assert!(pass(&mut j, &mut s, 0, false, t + 20_000));
+    }
+
+    #[test]
+    fn the_judges_choice_counts_a_pass_with_no_title_until_it_names() {
+        let mut j = Judge::default();
+        j.released(0, 5 * MIN);
+        // "default" on Double Dragon II's pane read no title for ten
+        // minutes: on the judge's choice that is evidence against.
+        assert!(j.against(false, false, 6 * MIN));
+        assert!(!j.against(false, true, 6 * MIN));
+        j.named(7 * MIN);
+        assert_eq!(j.chosen_at(), None);
+        assert!(!j.against(false, false, 7 * MIN + NAMED_HOLD_MS));
+        assert!(j.against(true, false, 7 * MIN + NAMED_HOLD_MS));
+    }
+
+    #[test]
+    fn the_shun_is_lifted_when_the_judges_choice_names_nothing_a_minute_in() {
+        let mut j = Judge::default();
+        j.released(0, 0);
+        // On the layout let go itself, never.
+        assert!(!j.unnamed(0, 5 * MIN).lifted);
+        let mut j = Judge::default();
+        j.released(0, 0);
+        let v = j.unnamed(1, MIN - 1);
+        assert!(!v.lifted && v.hold);
+        // A minute in: lifted, and the throttle with it; the lifting pass
+        // still holds (the throttle is read first), and so does the span.
+        let v = j.unnamed(1, MIN);
+        assert!(v.lifted && v.hold);
+        assert_eq!(j.shunned(MIN), None);
+        // The pane has named nothing since the first of these passes.
+        assert_eq!(j.unnamed_since(), Some(MIN - 1));
+        let v = j.unnamed(1, MIN - 2 + UNNAMED_SPAN_MS);
+        assert!(!v.lifted && v.hold);
+        let v = j.unnamed(1, MIN - 1 + UNNAMED_SPAN_MS);
+        assert!(!v.lifted && !v.hold);
+    }
+
+    /// An hour of a pane both fitting layouts read a title from and nothing
+    /// names (R.C. Pro-Am, 2026-11-04), the probe taking whichever layout
+    /// is not shunned. The release times and the lifts.
+    fn trade(j: &mut Judge, minutes: i64) -> (Vec<i64>, u32) {
+        let mut s = st(3);
+        s.grant_timer(0, (0, 0));
+        let mut active = 0;
+        let (mut out, mut lifts) = (Vec::new(), 0);
+        let mut t = 0;
+        while t < minutes * MIN {
+            if !s.locked() {
+                active = if j.shunned(t) == Some(0) { 1 } else { 0 };
+                s.grant_timer(active, (0, 0));
+            }
+            let against = j.against(true, false, t);
+            if against {
+                let v = j.unnamed(active, t);
+                lifts += v.lifted as u32;
+                if let Some(Unlock::Unnamed { .. }) = s.pane_named(v.hold) {
+                    j.released(active, t);
+                    out.push(t);
+                }
+            }
+            t += 10_000;
+        }
+        (out, lifts)
+    }
+
+    #[test]
+    fn two_unnamed_layouts_trade_the_lock_once_then_once_a_quarter_hour() {
+        let mut j = Judge::default();
+        let (out, lifts) = trade(&mut j, 60);
+        // The rescue from the first bad choice stays: the layout the judge
+        // moved to is let go within three minutes of the first release.
+        assert!(out.len() >= 2, "{out:?}");
+        assert!(out[1] - out[0] <= 3 * MIN, "{out:?}");
+        // Then a quarter hour between releases, not 2m40s.
+        assert_eq!(lifts, 1);
+        for w in out[1..].windows(2) {
+            assert!(w[1] - w[0] >= UNNAMED_AGAIN_MS, "{out:?}");
+        }
+        assert!(out.len() <= 6, "{out:?}");
+    }
+
+    #[test]
+    fn a_pane_that_names_something_gives_the_lift_back() {
+        let mut j = Judge::default();
+        j.released(0, 0);
+        assert!(j.unnamed(1, MIN).lifted);
+        j.released(1, 2 * MIN);
+        assert!(!j.unnamed(0, 4 * MIN).lifted, "once until a name");
+        j.named(5 * MIN);
+        j.released(0, 5 * MIN + NAMED_HOLD_MS);
+        assert!(j.unnamed(1, 6 * MIN + NAMED_HOLD_MS).lifted);
+    }
+
+    #[test]
+    fn a_stream_gone_a_quarter_hour_starts_the_judge_fresh() {
+        let mut j = Judge::default();
+        j.released(0, 0);
+        j.unnamed(1, MIN);
+        // A drop of fourteen minutes is the same broadcast: the judge's
+        // choice still has to prove itself, and repeated offline polls do
+        // not move when it went.
+        j.offline(2 * MIN);
+        j.offline(10 * MIN);
+        j.resume(16 * MIN - 1);
+        assert_eq!(j.chosen_at(), Some(0));
+        assert_eq!(j.unnamed_since(), Some(MIN));
+        assert!(j.against(false, false, 16 * MIN));
+        // The next broadcast, sixteen hours on: nothing carried.
+        j.offline(20 * MIN);
+        j.resume(20 * MIN + 16 * 60 * MIN);
+        assert_eq!(j.chosen_at(), None);
+        assert_eq!(j.unnamed_since(), None);
+        assert_eq!(j.shun(), None);
+        assert!(!j.against(false, false, 20 * MIN + 16 * 60 * MIN));
+        // A frame with no offline before it changes nothing.
+        j.released(2, 0);
+        j.resume(100 * 60 * MIN);
+        assert_eq!(j.chosen_at(), Some(0));
     }
 }

@@ -48,7 +48,7 @@ use crate::board::{self, game_matches, Board};
 use crate::config::Config;
 use crate::db::{self, NewRun};
 use crate::identity;
-use crate::lock::{Lock, LockCfg, LockState, Unlock};
+use crate::lock::{Judge, Lock, LockCfg, LockState, Unlock};
 use crate::marathon;
 use crate::ocr::{self, OcrEngine, PreprocessCfg};
 use crate::sanity;
@@ -2579,14 +2579,6 @@ impl MarathonKeep {
 /// (5h20m) and shorter than the gap to the next day's.
 const MARATHON_RECONCILE_MS: i64 = 8 * 60 * 60 * 1000;
 
-/// How long after a timer-granted lock was let go for a pane naming nothing
-/// before that judge sits again: the vote's memory, so a pane nothing can
-/// read costs one re-probe a quarter hour and not one every three passes.
-const UNNAMED_AGAIN_MS: i64 = 15 * 60 * 1000;
-
-/// How long a pane has to have named nothing before the judge counts passes.
-const UNNAMED_SPAN_MS: i64 = 2 * 60 * 1000;
-
 /// How long after a lock switch a close the fabrication rule would drop is
 /// held instead, while nothing has named the pane since the switch: the
 /// first Pac-Mania of 2026-10-19 closed two and a half minutes after the
@@ -2603,12 +2595,6 @@ const HELD_CLOSE_MS: i64 = 90 * 1000;
 /// digit lost to the crop edge moves the value by ten seconds at the least;
 /// the clock follows accepted readings to within a frame.
 const CLIPPED_AGREES_MS: i64 = 1_000;
-
-/// How long a pane named by anything stays known to the judge: the vote's
-/// memory. Double Dragon II's header reads in pieces for stretches longer
-/// than five minutes, and the judge let the right layout go in the middle
-/// of a run; a pane that named a game within the quarter hour is known.
-const NAMED_HOLD_MS: i64 = 15 * 60 * 1000;
 
 /// Track a board whose `[[games]]` entry asks for `mode = "board"`: the rows
 /// are different games run back to back, and a row that gains a time is a
@@ -3671,34 +3657,12 @@ pub async fn run(cfg: Config) -> Result<()> {
         }
     }
     let mut last_sob_read_t: i64 = i64::MIN / 2;
-    // When a timer-granted lock was last let go for a pane naming nothing:
-    // a pane nothing can read must not churn the lock every three passes.
-    let mut last_unnamed_unlock_t: i64 = i64::MIN / 2;
+    // What the unnamed-pane judge remembers across locks: when it last let
+    // one go, the layout it shunned, whether the lock in force is its own
+    // choice, and when the pane last named anything (`lock::Judge`).
+    let mut judge = Judge::default();
     // Since when no layout has held the timer, and when that was last said.
     let mut probing_since: Option<(i64, i64)> = None;
-    // The layout let go that way, shunned by the next lock's choice among the
-    // layouts that fit the timer for the same quarter hour: the re-probe
-    // picked the same layout back by its rows ("explains the timer too, and
-    // its splits column reads more rows") while the pane that reads
-    // "Pac-Mania (NES)" was an unnamed fit on that pass.
-    let mut shunned_layout: Option<(usize, i64)> = None;
-    // When the pane under this lock first named nothing: the judge counts
-    // passes only after two minutes of it, since the unsettled pane reads
-    // every ten seconds and three of them at a broadcast's first scene are
-    // no verdict on the tracked game's own layout.
-    let mut unnamed_since: Option<i64> = None;
-    // When the judge put the lock where it is: a layout the judge chose has
-    // to prove itself, so on it a pass with no title read counts against as
-    // well — "default", chosen for Double Dragon II's pane, read its timer
-    // on every frame of two attempts and no title at all for ten minutes,
-    // and a no-title pass being no evidence, the judge never moved on.
-    let mut judge_chose_t: Option<i64> = None;
-    // When the pane under the lock last named anything. A pass with no
-    // title read is no evidence either way, and a pane named within the
-    // last five minutes is known: the judge fired mid-run on the right
-    // layout whenever three passes missed the header line, and each
-    // release cost a probe and sometimes a run.
-    let mut last_named_t: i64 = i64::MIN / 2;
     // The attempt counter as the pane pass last read it off the header line,
     // and when. The counter crop is read every two seconds at the crop's
     // upscale and the header line once a minute at the pane's; where the two
@@ -4031,6 +3995,9 @@ pub async fn run(cfg: Config) -> Result<()> {
                 marathon_hits = 0;
                 marathon_active = false;
                 untracked.clear();
+                // The judge starts fresh if the stream stays gone a quarter
+                // hour (`Judge::resume`, on the next frame).
+                judge.offline(last_t);
                 // The next broadcast's timer is a different clock; holding
                 // this one's last reading would cost the new one the few
                 // frames it takes to be believed.
@@ -4078,6 +4045,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             epoch.elapsed().as_millis() as i64
         };
         frame_idx += 1;
+        judge.resume(t);
         // OCR the timer. When locked, only the active position is read; while
         // probing, candidate positions are read too and the first to parse
         // consistently on five looks becomes the active position.
@@ -4827,9 +4795,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                     // rows only after. On the tracked game's own pane the rows
                     // decide, as they always have.
                     let foreign = fits.iter().any(|f| f.foreign);
-                    let shunned = shunned_layout
-                        .filter(|(_, since)| t - since < UNNAMED_AGAIN_MS)
-                        .map(|(l, _)| l);
+                    let shunned = judge.shunned(t);
                     let score = |f: &Fit| {
                         if Some(f.li) == shunned {
                             (false, 0, 0)
@@ -5855,80 +5821,43 @@ pub async fn run(cfg: Config) -> Result<()> {
                     // nothing three passes running is let go, so the probe's
                     // choice among the layouts that fit the timer (the one
                     // whose pane names the board wins) is made again with a
-                    // pane that can be read. Once per quarter hour.
-                    let recently = t - last_unnamed_unlock_t < UNNAMED_AGAIN_MS;
-                    // Evidence only: a pass that named something counts for
-                    // the layout; a pass that read a title and named nothing,
-                    // with nothing named for five minutes, counts against it;
-                    // a pass with no title read, or soon after a name, is no
-                    // evidence either way and neither counts nor resets.
-                    // A foreign-named run in progress on this layout is a pane
-                    // that has been named, whatever its header reads between
-                    // the passes; Double Dragon II's read in pieces for twelve
-                    // minutes between two attempts.
+                    // pane that can be read. Once per quarter hour. Which
+                    // passes count, and when the judge may sit, is
+                    // `lock::Judge`.
                     let run_named = current.as_ref().is_some_and(|c| c.foreign.is_some());
-                    let against = (board.title.is_some() || judge_chose_t.is_some())
-                        && !run_named
-                        && t - last_named_t >= NAMED_HOLD_MS;
+                    let against = judge.against(board.title.is_some(), run_named, t);
                     // While the judge's own choice holds the lock, say what the
                     // judge sees on every pass: the state is rare and what it
                     // does next is what decides whether a game gets recorded.
-                    if let Some(chosen) = judge_chose_t {
+                    if let Some(chosen) = judge.chosen_at() {
                         info!(
                             "judge: on {:?} chosen {}s ago: title {}, named {named}, against {against}, run named {run_named}, last named {}s ago, unnamed since {:?}s, shunned {:?}",
                             layout_names[active_layout],
                             (t - chosen) / 1000,
                             board.title.as_deref().map(|s| format!("{s:?}")).unwrap_or_else(|| "none".into()),
-                            (t - last_named_t).clamp(0, 99_999_999) / 1000,
-                            unnamed_since.map(|s| (t - s) / 1000),
-                            shunned_layout.map(|(l, _)| layout_names[l].clone()),
+                            (t - judge.last_named_at()).clamp(0, 99_999_999) / 1000,
+                            judge.unnamed_since().map(|s| (t - s) / 1000),
+                            judge.shun().map(|l| layout_names[l].clone()),
                         );
                     }
                     if named {
-                        last_named_t = t;
-                        unnamed_since = None;
-                        judge_chose_t = None;
+                        judge.named(t);
                         lock.pane_named(true);
                     } else if against {
-                        if unnamed_since.is_none() {
-                            unnamed_since = Some(t);
-                        }
-                        // The layout the judge put the lock on is no better: its
-                        // pane reads titles and names nothing too, a minute in.
-                        // The shun is lifted, so a lock lost from here (the
-                        // timer dark under crops not drawn for this pane) goes
-                        // back by rows at once instead of after the quarter
-                        // hour; on 2026-10-19 that quarter hour under "default"
-                        // cost two Double Dragon II attempts and forty minutes.
-                        if shunned_layout
-                            .is_some_and(|(l, since)| l != active_layout && t - since >= 60_000)
-                        {
+                        let verdict = judge.unnamed(active_layout, t);
+                        if verdict.lifted {
                             info!(
                                 "layout {:?} names nothing either; the layout let go before it may compete again",
                                 layout_names[active_layout]
                             );
-                            shunned_layout = None;
-                            // And the judge may move the lock on at once: this
-                            // layout read Double Dragon II's timer on every frame
-                            // of two attempts while its pane named nothing, and
-                            // nothing may start on an unnamed foreign pane, so
-                            // the quarter hour it would otherwise have held the
-                            // lock recorded nothing.
-                            last_unnamed_unlock_t = i64::MIN / 2;
                         }
-                        let too_soon = unnamed_since.is_some_and(|s| t - s < UNNAMED_SPAN_MS);
-                        if let Some(Unlock::Unnamed { passes }) =
-                            lock.pane_named(recently || too_soon)
-                        {
+                        if let Some(Unlock::Unnamed { passes }) = lock.pane_named(verdict.hold) {
                             info!(
-                            "layout {:?} explains the timer but its pane named nothing on {passes} passes; probing layouts again",
-                            layout_names[active_layout]
-                        );
+                                "layout {:?} explains the timer but its pane named nothing on {passes} passes; probing layouts again",
+                                layout_names[active_layout]
+                            );
                             health.event(at_ms, "unnamed", layout_names[active_layout].clone());
-                            last_unnamed_unlock_t = t;
-                            shunned_layout = Some((active_layout, t));
-                            unnamed_since = None;
-                            judge_chose_t = Some(t);
+                            judge.released(active_layout, t);
                         }
                     }
                     shadow_board(&board, &cfg, &mut last_board_snapshot, &mut health, at_ms);
@@ -6336,7 +6265,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             if would_drop
                 && held_close.is_none()
                 && t - last_lock_switch_t <= HELD_CLOSE_WINDOW_MS
-                && last_named_t < last_lock_switch_t
+                && judge.last_named_at() < last_lock_switch_t
             {
                 info!(
                     "a run closing just after the lock switched layouts, nothing naming it yet: holding it for a pane pass"
