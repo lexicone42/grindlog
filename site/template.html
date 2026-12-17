@@ -780,13 +780,37 @@ if (D.references && D.references.length) {
     .map(r => `${r.label} <b>${fmt(r.ms)}</b>`).join(' · ');
 }
 
-const closedSessions = D.sessions.filter(x => x.ended_at_ms && IN_VIEW(x.started_at_ms));
-const hours = closedSessions.reduce((a, x) => a + (x.ended_at_ms - x.started_at_ms), 0) / 3.6e6;
+// The stretches of wall clock the sessions covered: their union, not their
+// sum. Since 2026-11-25 import-marathons.sh lands each marathon day as a
+// "vod" session over the same hours as the live "hls" one, and the Big 20
+// and backfill imports overlap the same way, so summing them said 193.5 h
+// for the season (2026-12-16) where the bot had watched about 104 h, and
+// 1376 h all-time for 862. Sorted, then each span either extends the last
+// stretch it overlaps or starts a new one.
+function watchedSpans(sessions) {
+  const iv = (sessions || [])
+    .filter(s => s && s.started_at_ms != null && s.ended_at_ms > s.started_at_ms)
+    .map(s => [s.started_at_ms, s.ended_at_ms])
+    .sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const [a, b] of iv) {
+    const last = out.length ? out[out.length - 1] : null;
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+const closedSessions = (D.sessions || []).filter(x => x.ended_at_ms && IN_VIEW(x.started_at_ms));
+const watched = watchedSpans(closedSessions);
+const hours = watched.reduce((a, x) => a + (x[1] - x[0]), 0) / 3.6e6;
 const tiles = [
   ['Attempts', D.streaks.attempts, `${D.streaks.finished} finished`],
   ['Attempts per finish', D.streaks.attempts_per_finish ? D.streaks.attempts_per_finish.toFixed(1) : '—', 'the grind ratio'],
   ['Longest reset streak', D.streaks.longest_reset_streak, `current: ${D.streaks.current_reset_streak}`],
-  ['Hours tracked', hours.toFixed(1), `${closedSessions.length} sessions`],
+  // Counted as stretches watched, so an imported replay of a broadcast the
+  // live bot also watched is not a second one (15 since 2026-11-25, against
+  // 36 sessions). A drop that leaves a gap still counts its two halves.
+  ['Hours tracked', hours.toFixed(1), `${watched.length} ${watched.length === 1 ? 'broadcast' : 'broadcasts'}`],
 ];
 // One grid for every stat tile — no orphan rows.
 document.getElementById('tiles2').remove();
@@ -1089,9 +1113,22 @@ document.getElementById('daily').innerHTML = D.daily.map((x, i) => {
     detail.scrollIntoView({ block: 'nearest' });
   }
 
+  // Which of a day's sessions its capture line describes: the live ones
+  // when there are any. A marathon day also holds the night's "vod" replay
+  // of the same hours, and adding its frames to live's made 2026-12-15 read
+  // 55% legible where live had read 27% (8330/30281; the replay 20075/21470).
+  // A day with no live session is a backfill's, and there the replay that is
+  // not an event import (no tag) is the broadcast's own; failing that, all.
+  function healthSessions(ss) {
+    const live = ss.filter(s => s.source === 'hls');
+    if (live.length) return live;
+    const plain = ss.filter(s => !s.tag);
+    return plain.length ? plain : ss;
+  }
+
   // Per-day capture health from the sessions that ran that day.
   function dayHealth(key) {
-    const ss = (D.sessions || []).filter(s => dayKey(s.started_at_ms) === key && s.frames);
+    const ss = healthSessions((D.sessions || []).filter(s => dayKey(s.started_at_ms) === key && s.frames));
     if (!ss.length) return null;
     const frames = ss.reduce((a, s) => a + (s.frames || 0), 0);
     const parsed = ss.reduce((a, s) => a + (s.parsed || 0), 0);

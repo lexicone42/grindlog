@@ -280,7 +280,7 @@ if (D.kind === 'game') {
       tile(played, played === 1 ? 'attempt' : 'attempts', `over ${days.length} day${days.length === 1 ? '' : 's'}` + (inRuns ? ` · ${inRuns} inside full runs` : '') + counterSpan) +
       tile(fins.length, 'finished', played ? `${rate}% of attempts` : '') +
       (multi
-        ? cats.map(c => tile(tf(bestIn[c])(bestIn[c].final_time_ms), `best · ${catLabel(c)}`, when(bestIn[c]), 'gold')).join('')
+        ? cats.map(c => tile(tf(bestIn[c])(bestIn[c].final_time_ms), `best · ${esc(catLabel(c))}`, when(bestIn[c]), 'gold')).join('')
         : tile(bestRun ? tf(bestRun)(bestRun.final_time_ms) : '—', 'best', bestRun ? when(bestRun) : 'no finish yet', 'gold')) +
       (() => {
         // The latest finish against the best of ITS category, and the
@@ -290,7 +290,11 @@ if (D.kind === 'game') {
         const lbest = lc ? bestIn[lc] : null;
         const lfins = lc ? fins.filter(r => catOf(r) === lc) : fins;
         const lavg = lfins.length ? lfins.reduce((n, r) => n + r.final_time_ms, 0) / lfins.length : null;
-        const catNote = multi && lc ? ` · ${catLabel(lc)}` : '';
+        // Escaped here, not in catLabel: the subtitle above takes catLabel
+        // through textContent, where an escape would print as "&amp;".
+        // A category is the pane header's second line from an unrestricted
+        // tesseract pass, so a '<' in it would break these tiles' markup.
+        const catNote = multi && lc ? ` · ${esc(catLabel(lc))}` : '';
         return tile(latest ? tf(latest)(latest.final_time_ms) : '—', 'latest finish',
              latest && lbest && latest !== lbest ? `+${(latest.practice || lbest.practice ? fmt : fmtS)(latest.final_time_ms - lbest.final_time_ms)} off the best${catNote}`
              : latest ? `is the best${catNote}` : '') +
