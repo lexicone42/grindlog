@@ -107,6 +107,19 @@ grep -q '^obs_log = ' "$work/cfg.toml" || printf '\n[debug]\nobs_log = "%s/obs.j
 # config says (the live config is exactly what this script is handed).
 awk 'BEGIN{s=0} /^\[/{ if (s && !done) {print "enabled = false"; done=1}; s=($0=="[chat]") } { if (s && $0 ~ /^enabled *=/) {print "enabled = false"; done=1; next} print } END{ if (s && !done) print "enabled = false"; if (!seen_chat) {} }' "$work/cfg.toml" > "$work/cfg.tmp" && mv "$work/cfg.tmp" "$work/cfg.toml"
 grep -q '^\[chat\]' "$work/cfg.toml" || printf '\n[chat]\nenabled = false\n' >> "$work/cfg.toml"
+# A replay that could write the live database would be the worst bug in this
+# repository, and the substitution above only rewrites a line spelled
+# `path = ...`. replay-big20.sh and reanalyse-archive.sh both checked; this
+# one, which is also rollout.sh's smoke replay, did not (2026-12-16 review).
+# A config with no path at all defaults to ngtimer.db, not the live file, so
+# the missing line is appended rather than refused. The check allows for the
+# spellings the substitution misses, `path="..."` and an indented `  path =`:
+# tried in review with a stand-in binary, the indented one got past a pattern
+# anchored at column one and only TOML's duplicate [database] stopped it.
+grep -q '^path = ' "$work/cfg.toml" || printf '\n[database]\npath = "%s/db.sqlite"\n' "$work" >> "$work/cfg.toml"
+if grep -qE '^[[:space:]]*path[[:space:]]*=.*(ninja-gaiden|live)\.db' "$work/cfg.toml"; then
+  echo "!!! $work/cfg.toml still points at the live database; refusing" >&2; exit 1
+fi
 fps=$(grep -oE '^fps = [0-9]+' "$work/cfg.toml" | grep -oE '[0-9]+' || true); fps=${fps:-1}
 want=$(( dur * fps ))
 # Frame metrics cover exactly the window; the bot runs 12 more minutes of

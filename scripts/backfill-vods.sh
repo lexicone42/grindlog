@@ -10,16 +10,21 @@
 # in the live database. merge-backfill.sh still rebuilds everything
 # chronologically, but it does not apply import-vod.sh's final-act split
 # normalisation, so only feed it per-VOD databases written by a current
-# binary. Broadcast start times are fetched from Twitch automatically, so
+# binary, and its --swap drops every marathon and Big 20 import (it refuses
+# without NG_MERGE_SWAP_LOSSY=1; see its header). Broadcast start times are fetched from Twitch automatically, so
 # runs land on the original timeline. Workers run under `nice` so the live
-# bot keeps priority. With the glyph reader the timer costs ~2 ms a frame;
-# tesseract still reads the frames it declines, the splits and counter
-# crops, and the pane's title and reference rows at each lock and every 60 s.
+# bot keeps priority. The timer is read as live reads it (the learned reader,
+# then the glyph reader, measured at ~2 ms a frame when it alone read the
+# timer here); tesseract still reads the frames both decline, the splits and
+# counter crops, and the pane's title and reference rows at each lock and
+# every 60 s.
 #
 # Assumes the release binary at target/release/ngtwitchtimer
 # (scripts/build-release.sh), the AppImage tessdata under
-# ~/.local/opt/tesseract-appimage and the templates in assets/glyphs.json;
-# edit the generated config below for a different install. Per VOD it writes
+# ~/.local/opt/tesseract-appimage, the weights in assets/timer_ocr.json, the
+# templates in assets/glyphs.json, and live.toml beside it (the two Ninja
+# Gaiden layouts are copied from it; see below); edit the generated config
+# below for a different install. Per VOD it writes
 # backfill-db/vod-<id>.db and backfill-logs/obs-<id>.jsonl, replacing an
 # earlier pass over the same VOD. A VOD whose analysis fails is reported and
 # the chain moves on; its session is left open, so import-vod.sh and
@@ -30,6 +35,31 @@ mkdir -p backfill-logs backfill-db
 # One OpenMP thread per worker: tesseract's threads only spin-wait on crops
 # this small, and several workers on one box otherwise starve each other.
 export OMP_THREAD_LIMIT=1 OMP_NUM_THREADS=1
+
+# The generated config below is NOT derived from live.toml, on purpose: under
+# live's follow_title = "any" a pass would hold every game of the day, and
+# import-vod.sh replaces every (game, category) pair a pass holds, so a
+# derived config would let a Ninja Gaiden backfill delete the Big 20 and
+# marathon rows import-big20.sh and import-arcathlon.sh landed. What it must
+# still follow is how live READS Ninja Gaiden, because its passes replace
+# live's rows of that game. By 2026-12-16 it had drifted three ways (review
+# that day): the glyph reader where live runs the learned one, the default
+# illegible_reset_count (180 frames, 90 s at 2 fps, shorter than a mid-roll)
+# where live sets 360, and no arcathlon-ng layout, the marathon scene's Ninja
+# Gaiden pane that lost every run but one on three days until live had it.
+# Those three are ported; the two Ninja Gaiden layouts are copied from
+# live.toml at run time, by name, so a recalibration there reaches here.
+# Anything else changed in live.toml's [timer], [detection] or [splits] must
+# be ported by hand.
+layouts=$(awk -v want=' ng-theme arcathlon-ng ' '
+  function flush() { if (keep) printf "%s\n", blk; blk = ""; keep = 0 }
+  /^\[/ { flush(); inl = ($0 == "[[layouts]]") }
+  inl && /^name = "/ { n = $0; sub(/^name = "/, "", n); sub(/".*/, "", n); if (index(want, " " n " ")) keep = 1 }
+  inl && !/^[[:space:]]*(#|$)/ { blk = blk $0 "\n" }
+  END { flush() }' live.toml)
+for name in ng-theme arcathlon-ng; do
+  grep -qx "name = \"$name\"" <<<"$layouts" || { echo "!!! live.toml has no [[layouts]] named $name; not starting a backfill without it" >&2; exit 1; }
+done
 
 for id in "$@"; do
   cfg=$(mktemp /tmp/ngbackfill-XXXXXX.toml)
@@ -59,8 +89,10 @@ crop_w = 390
 crop_h = 100
 threshold = 60
 retry_thresholds = [75, 45]
-# The purpose-built digit reader, as live; tesseract reads what it declines.
-reader = "glyph"
+# As live.toml: the learned reader first, the purpose-built glyph reader for
+# what it declines, tesseract for what both decline.
+reader = "cnn"
+cnn_weights = "$PWD/assets/timer_ocr.json"
 glyph_templates = "$PWD/assets/glyphs.json"
 
 [splits]
@@ -74,6 +106,9 @@ crop_h = 288
 # Nobody finishes NG Any% under 11:00 (WR 11:32): a "finish" below that is a
 # frozen timer (stream stall, pause), not a run.
 min_final_ms = 660000
+# As live.toml: frames, and this analyses 2 fps, so the default 180 would
+# write a run off as "disappeared" after 90 s, shorter than a mid-roll ad.
+illegible_reset_count = 360
 
 [game]
 name = "Ninja Gaiden (NES)"
@@ -94,12 +129,8 @@ crop_y = 462
 crop_w = 120
 crop_h = 34
 
-[[layouts]]
-name = "ng-theme"
-timer = { crop_x = 265, crop_y = 765, crop_w = 360, crop_h = 100 }
-splits = { crop_x = 515, crop_y = 513, crop_w = 100, crop_h = 252 }
-attempts_counter = { crop_x = 540, crop_y = 487, crop_w = 80, crop_h = 30 }
-lifetime_sob = { crop_x = 505, crop_y = 897, crop_w = 110, crop_h = 34 }
+# The ng-theme and arcathlon-ng layouts, as live.toml has them (see above).
+$layouts
 
 [database]
 # One db per VOD so several chains can run in parallel; merge chronologically

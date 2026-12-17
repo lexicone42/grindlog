@@ -33,7 +33,7 @@
 # Runs inside one transaction per VOD, so the live bot can keep the database
 # open. Re-running is safe and idempotent. `LIVE=copy.db` targets another
 # database, which is how to rehearse this. `--deploy` rebuilds and uploads
-# the site afterwards.
+# the site afterwards, and only when LIVE is the real database.
 #
 # Exit 1 when a per-VOD database is missing or holds no marathon runs, 2
 # when its session is still open (the replay is unfinished or died).
@@ -190,6 +190,14 @@ for id in "${ids[@]}"; do
 done
 
 echo "games now in the database: $(q "$LIVE" "SELECT COUNT(DISTINCT game) FROM runs WHERE category = 'Arcathlon'") across $(q "$LIVE" "SELECT COUNT(*) FROM runs WHERE category = 'Arcathlon'") run(s)"
+# deploy-site.sh builds from ninja-gaiden.db whatever LIVE says, so a
+# rehearsal on a copy (the way this script says to rehearse) must not
+# publish: it would deploy the real database, showing none of what was just
+# rehearsed. Skipped the way import-marathons.sh skips it (2026-12-16).
+if $deploy && [ "$(realpath -m -- "$LIVE")" != "$(realpath -m -- ninja-gaiden.db)" ]; then
+  echo "--deploy ignored: LIVE is $LIVE, and the site is built from ninja-gaiden.db"
+  deploy=false
+fi
 if $deploy; then
   echo "--- deploying the site"
   ./scripts/deploy-site.sh
