@@ -1425,6 +1425,47 @@ impl Marathon {
         self.assigned.get(slot)?.as_deref()
     }
 
+    /// What a completion off this slot is filed under, when the roster says:
+    /// its [`canonical`](Self::canonical) name, or on an identified event
+    /// whose leading spelling fits no game, the game one of the row's other
+    /// spellings fits.
+    ///
+    /// The row being run is the highlighted one, and the highlight mangles
+    /// its label: Arcathlon #9's first row read "sea" 22 times and
+    /// "Adventure Island 4" 16 by the pass its 46:02 settled, was filed as
+    /// "sea", and the import refused the whole day for it (2026-12-10). The
+    /// name only took the lead fifteen passes later, after the next game had
+    /// finished, so waiting for it would have held up the row below.
+    ///
+    /// A spelling counts when it was read [`AGREE`] times, the roster places
+    /// it on a game, and with it in the lead's place no other slot's game
+    /// moves: it takes a game nobody holds, never one from another row.
+    /// Most read first. An ordered board never comes here, the slot being
+    /// the game there.
+    fn roster_game(&self, i: usize) -> Option<String> {
+        if let Some(c) = self.canonical(i) {
+            return Some(c.to_string());
+        }
+        let event = self.roster.filter(|e| !self.rosters.ordered(*e))?;
+        let lead = self.slots[i].name()?;
+        let names: Vec<Option<&str>> = self.slots.iter().map(Slot::name).collect();
+        let mut others: Vec<(&str, u32)> = self.slots[i]
+            .names
+            .iter()
+            .filter(|(s, n)| s.as_str() != lead && **n >= AGREE)
+            .map(|(s, n)| (s.as_str(), *n))
+            .collect();
+        others.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        others.into_iter().find_map(|(spelling, _)| {
+            let mut read = names.clone();
+            read[i] = Some(spelling);
+            let placed = self.rosters.assign(Some(event), &read);
+            let undisturbed = (0..placed.len())
+                .all(|j| j == i || placed[j] == self.assigned.get(j).and_then(|a| a.as_deref()));
+            placed[i].filter(|_| undisturbed).map(str::to_string)
+        })
+    }
+
     /// Work out which roster this board is from the names its slots have
     /// settled on, and then which of that roster's games each slot holds.
     /// Recomputed only when those names change, which after the first few
@@ -2293,7 +2334,7 @@ impl Marathon {
                 // no roster name fits — or where another slot of this event took
                 // the game this one's reading fits best, and nothing acceptable
                 // was left — the reading stands and is counted.
-                let canonical = self.canonical(i).map(str::to_string);
+                let canonical = self.roster_game(i);
                 let unmatched = canonical.is_none();
                 let game = canonical.unwrap_or_else(|| read.clone());
                 // Under half his own best for the game this is a misread, not a
@@ -2405,7 +2446,7 @@ impl Marathon {
             let Some(read) = self.slots[i].name().map(str::to_string) else {
                 continue;
             };
-            let canonical = self.canonical(i).map(str::to_string);
+            let canonical = self.roster_game(i);
             let unmatched = canonical.is_none();
             let game = canonical.unwrap_or_else(|| read.clone());
             if self.floors.get(&game).is_some_and(|floor| seg < *floor) {
@@ -2559,7 +2600,7 @@ impl Marathon {
             let Some(read) = self.slots[i].name().map(str::to_string) else {
                 continue;
             };
-            let canonical = self.canonical(i).map(str::to_string);
+            let canonical = self.roster_game(i);
             let unmatched = canonical.is_none();
             let game = canonical.unwrap_or_else(|| read.clone());
             if self.floors.get(&game).is_some_and(|floor| seg < *floor) {
@@ -2807,7 +2848,7 @@ impl Marathon {
                 (Some(s), Expect::Unanchored) => (s, false),
                 (None, Expect::Unanchored) => continue,
             };
-            let canonical = self.canonical(i).map(str::to_string);
+            let canonical = self.roster_game(i);
             let unmatched = canonical.is_none();
             let game = canonical.unwrap_or_else(|| read.clone());
             if self
@@ -4688,6 +4729,67 @@ mod tests {
         assert_eq!(seen[0].game, "Faria");
         assert_eq!(seen[0].segment_ms, 494_000);
         assert_eq!(m.unmatched(), 1, "counted when filed, once");
+    }
+
+    /// The row being run is highlighted and its label mangled: where the
+    /// mangled reading leads when the time settles and fits no game of the
+    /// identified roster, the row is filed under the game its other reading
+    /// fits (Arcathlon #9's "sea" was Adventure Island 4). A reading seen
+    /// once is not enough to go on.
+    #[test]
+    fn a_row_whose_leading_name_fits_no_game_is_filed_by_its_other_reading() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/arcathlon-rosters.toml");
+        let rosters = Arc::new(crate::roster::Rosters::load(&path).expect("the shipped rosters"));
+        let pass = |first: &str, astyanax: &[&str]| {
+            board(
+                Some("Arcathlon #4"),
+                vec![
+                    row(first, astyanax),
+                    row("stievania Il", &["46:59", "1:12:45"]),
+                    row("y Kid", &["28:03", "1:40:58"]),
+                    row("oonies Il", &["20:28", "2:01:26"]),
+                    row("Hebereke", &["28:33", "2:29:59"]),
+                    row("tie Samson", &["12:47", "2:42:46"]),
+                    row("anic Restaurant", &["16:49", "2:59:35"]),
+                    row("hadowgate", &["15:02", "3:14:37"]),
+                    row("olstice", &["10:20", "3:24:57"]),
+                    row("Zapper Zone", &["48:54", "4:13:51"]),
+                ],
+            )
+        };
+        // How many passes read the row's real name before the highlight
+        // took it: two is a reading, one is a smudge.
+        let run = |clean: usize| {
+            let mut m = Marathon::new("Arcathlon".into(), rosters.clone());
+            let mut at = 1_000;
+            for k in 0..5 {
+                let name = if k < clean { "Astyanax" } else { "sea" };
+                assert!(m
+                    .observe(&pass(name, &["23:19", "23:19"]), at, Some(at - 1_000))
+                    .is_empty());
+                at += 60_000;
+            }
+            assert!(m
+                .observe(&pass("sea", &["23:20", "23:20"]), at, Some(1_400_000))
+                .is_empty());
+            let seen = m.observe(
+                &pass("sea", &["23:20", "23:20"]),
+                at + 60_000,
+                Some(1_400_000),
+            );
+            assert_eq!(seen.len(), 1, "{clean} clean pass(es)");
+            (seen[0].clone(), m.unmatched())
+        };
+        let (filed, unmatched) = run(2);
+        assert_eq!(filed.game, "Astyanax");
+        assert_eq!(filed.as_read.as_deref(), Some("sea"));
+        assert!(!filed.unmatched);
+        assert_eq!(unmatched, 0);
+        let (filed, unmatched) = run(1);
+        assert_eq!(filed.game, "sea");
+        assert!(filed.unmatched);
+        assert_eq!(unmatched, 1);
     }
 
     /// A completion is filed under the roster's name for the game, whatever
