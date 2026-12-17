@@ -25,6 +25,15 @@
 # or a hand edit of the database.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# One deploy at a time, build and upload both. build-site.sh holds its own
+# lock only while it builds, and empties the generated directories as it
+# starts: a second deploy starting while the first was still uploading
+# took the pages out from under it. The marathon import's deploy began at
+# 05:48 on 2026-12-12, -15 and -16, the ten-minute cron's at 05:50:00, and
+# the first died at 05:50:06 on "site/game/gimmick/index.html does not
+# exist" (the second one did publish). The later one waits its turn.
+exec 8> .deploy-site.lock
+flock 8
 # Cron appends this script's output to logs/deploy.log; the marker lets
 # healthcheck.sh find the last deploy's entry and its start time.
 echo "=== $(date -Is) deploy start"

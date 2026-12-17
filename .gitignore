@@ -45,6 +45,7 @@ nohup.out
 
 # Build lock and the alternate build trees
 /.build-site.lock
+/.deploy-site.lock
 /target-leptess/
 /target-*/
 
