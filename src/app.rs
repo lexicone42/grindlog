@@ -2518,6 +2518,21 @@ impl MarathonKeep {
         }
     }
 
+    /// Set a tracker aside, with a clean count of the passes that refuse
+    /// it. The count used to be reset only inside `take_up`, so an aside
+    /// that ended by its deadline after two refusals left the next one a
+    /// single bad pass from being closed, where three are asked.
+    fn set_aside(&mut self, a: Aside) {
+        self.aside_refused = 0;
+        self.aside = Some(a);
+    }
+
+    /// The tracker set aside, taken to be closed: its count goes with it.
+    fn end_aside(&mut self) -> Option<Aside> {
+        self.aside_refused = 0;
+        self.aside.take()
+    }
+
     /// The tracker to carry on with on this board, if any: the one set aside,
     /// else the last checkpoint when recent. One set aside that is plainly
     /// not this board's, or did not match three passes running, is over and
@@ -3885,7 +3900,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             } => {
                 // The board never came back: the event set aside is closed
                 // as the broadcast's end, a finish on its last pass filed.
-                if let Some(a) = marathon_keep.aside.take() {
+                if let Some(a) = marathon_keep.end_aside() {
                     let mut m = a.tracker;
                     let late = m.close(a.since_ms);
                     let unmatched = m.unmatched();
@@ -4003,7 +4018,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         marathon::ASIDE_GRACE_MS / 60_000,
                         m.describe()
                     );
-                    marathon_keep.aside = Some(Aside {
+                    marathon_keep.set_aside(Aside {
                         tracker: m,
                         since_ms: wall_now,
                         deadline: tokio::time::Instant::now()
@@ -9891,6 +9906,20 @@ mod keep_tests {
         keep.aside = Some(set_aside(&m));
         let (r, o, _) = keep.take_up("Arcathlon", &ours, None, 0);
         assert!(r.is_none() && o.is_some(), "another event ends it at once");
+
+        // An aside that ends by its deadline after two refusals leaves
+        // nothing behind: the next one is waited on for its own three.
+        keep.set_aside(set_aside(&m));
+        for _ in 0..MARATHON_TAKE_UP - 1 {
+            let (_, _, waiting) = keep.take_up("Big 20 #23 run", &theirs, None, 0);
+            assert!(waiting);
+        }
+        assert!(keep.end_aside().is_some());
+        keep.set_aside(set_aside(&m));
+        for _ in 0..MARATHON_TAKE_UP - 1 {
+            let (r, o, waiting) = keep.take_up("Big 20 #23 run", &theirs, None, 0);
+            assert!(r.is_none() && o.is_none() && waiting, "its own count");
+        }
     }
 }
 
