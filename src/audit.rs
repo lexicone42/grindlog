@@ -233,7 +233,6 @@ fn rosters_of(cfg: &Config) -> Rosters {
         .unwrap_or_default()
 }
 
-/// Every broadcast the capture directory holds, oldest first.
 /// What `audit --disrupt` sweeps: one kind of disruption, how long the
 /// broadcast is unseen, every `step`-th pass, optionally one day or one pass.
 pub struct DisruptSpec {
@@ -521,6 +520,7 @@ pub fn dump_fixture(dir: &Path, vod: &str, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every broadcast the capture directory holds, oldest first.
 fn captured_vods(dir: &Path) -> Result<Vec<String>> {
     let mut vods: Vec<String> = std::fs::read_dir(dir)
         .with_context(|| format!("reading capture directory {}", dir.display()))?
