@@ -160,8 +160,11 @@ db="$pass/vod-$id.db"
 # before marking the VOD done, never to be audited again; the second died
 # on sqlite's error with nothing in this log. import-marathons.sh and
 # import-big20.sh refuse such a pass the same way (2026-12-16).
-nsess=$(q "$db" "SELECT COUNT(*) FROM sessions")
-nopen=$(q "$db" "SELECT COUNT(*) FROM sessions WHERE ended_at_ms IS NULL")
+# A file sqlite cannot read (cut short, or with no schema in it) counts as
+# no session: left to set -e, the failed query ended the script here with
+# its error on stderr and, again, nothing in the log.
+nsess=$(q "$db" "SELECT COUNT(*) FROM sessions" 2>/dev/null) || nsess=0
+nopen=$(q "$db" "SELECT COUNT(*) FROM sessions WHERE ended_at_ms IS NULL" 2>/dev/null) || nopen="?"
 if [ "$nsess" = 0 ] || [ "$nopen" != 0 ]; then
   say "self-audit $id: the replay did not finish ($nsess session(s), $nopen open in $db); not compared, not marked done"
   exit 1

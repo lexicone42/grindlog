@@ -297,6 +297,17 @@ fn a_replay_that_did_not_finish_is_a_failed_audit_not_marked_done() {
     );
     assert!(!marked_done(d));
 
+    // A pass sqlite cannot read at all is said in the log too, not left to
+    // die on the query.
+    fs::write(d.join("pass/vod-777.db"), "cut short").unwrap();
+    let (ok, log) = self_audit(d, "closed", 0, Some(&d.join("pass")));
+    assert!(!ok, "{log}");
+    assert!(
+        log.contains("did not finish (0 session(s), ? open in "),
+        "{log}"
+    );
+    assert!(!marked_done(d));
+
     // And a replay that finished is compared and marked done, as before.
     let (ok, log) = self_audit(d, "closed", 0, None);
     assert!(ok, "{log}");
@@ -327,10 +338,16 @@ fn a_second_self_audit_does_not_replay_while_one_is_replaying() {
     let marker = d.join("out/vod-777.db");
     fs::write(&marker, "the first replay's database").unwrap();
     // -o: the sleep does not inherit the lock, so killing flock frees it.
+    // The sleep outlives this test by up to a minute, so it is given no
+    // descriptor of ours: holding the test's stdout, it kept a pipe reading
+    // `cargo test` open for that minute after the tests were over.
     let mut holder = Command::new("flock")
         .arg("-o")
         .arg(&lock)
         .args(["sleep", "60"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
     // Wait until the holder has it.
