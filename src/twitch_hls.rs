@@ -8,6 +8,13 @@
 
 use anyhow::{bail, Context, Result};
 
+/// Every request here is a small API call or a playlist, and two of them
+/// (`live_archive`, at a session's open and on its retries) are awaited
+/// inside the frame loop. reqwest has no timeout of its own: a server that
+/// accepted and never answered would have held frames and signals with it
+/// until a restart nothing triggers. An error here is already retried.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 const GQL_URL: &str = "https://gql.twitch.tv/gql";
 /// The public client-id of Twitch's own web player (the same one streamlink
 /// sends). Not a secret, but Twitch does rotate it occasionally — if GQL
@@ -69,6 +76,7 @@ async fn resolve_inner(
         .post(GQL_URL)
         .header("Client-ID", CLIENT_ID)
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .context("twitch gql request failed")?
@@ -118,6 +126,7 @@ async fn resolve_inner(
 
     let resp = client
         .get(&usher)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .context("usher request failed")?;
@@ -162,6 +171,7 @@ pub async fn stream_title(client: &reqwest::Client, channel: &str) -> Result<Opt
         .post(GQL_URL)
         .header("Client-ID", CLIENT_ID)
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .context("twitch gql request failed")?
@@ -183,6 +193,7 @@ pub async fn vod_created_at(client: &reqwest::Client, vod_id: &str) -> Result<Op
         .post(GQL_URL)
         .header("Client-ID", CLIENT_ID)
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .context("twitch gql request failed")?
@@ -212,6 +223,7 @@ pub async fn live_archive(
         .post(GQL_URL)
         .header("Client-ID", CLIENT_ID)
         .json(&body)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .context("twitch gql request failed")?

@@ -85,10 +85,14 @@ pub fn parse_prefixed(text: &str, prefix: &str) -> Option<Cmd> {
     let mut it = text.split_whitespace();
     let head = it.next()?;
     let body = head.strip_prefix('!')?;
-    if body.len() <= prefix.len() || !body[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    // By `get`, not by index: chat is anyone's text, and a byte offset
+    // that lands inside a character ("!n😀pb" against "ng") panics the
+    // slice and takes the chat task with it until the next restart.
+    let (head, tail) = (body.get(..prefix.len())?, body.get(prefix.len()..)?);
+    if tail.is_empty() || !head.eq_ignore_ascii_case(prefix) {
         return None;
     }
-    let rest: String = std::iter::once(format!("!{}", &body[prefix.len()..]))
+    let rest: String = std::iter::once(format!("!{tail}"))
         .chain(it.map(str::to_string))
         .collect::<Vec<_>>()
         .join(" ");
@@ -535,6 +539,10 @@ mod tests {
         // bare commands belong to other bots when a prefix is set
         assert_eq!(parse_prefixed("!pb", "ng"), None);
         assert_eq!(parse_prefixed("!ng", "ng"), None);
+        // text that is not ASCII where the prefix would end is no command
+        assert_eq!(parse_prefixed("!n😀pb", "ng"), None);
+        assert_eq!(parse_prefixed("!😀", "ng"), None);
+        assert_eq!(parse_prefixed("!ng😀", "ng"), None);
         // longer decorative prefixes work too
         assert_eq!(parse_prefixed("!ngrust-pb", "ngrust-"), Some(Cmd::Pb));
         // empty prefix = classic behavior
