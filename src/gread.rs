@@ -188,7 +188,8 @@ pub fn tiles(crop: &GrayImage, tile: [u32; 2]) -> Option<(Vec<GrayImage>, InkBox
 /// A time as LiveSplit prints it, strictly: an optional minus, one to
 /// three colon parts of at most two digits (the later ones exactly two and
 /// under sixty), and exactly two fraction digits, or none at all for a timer
-/// set to whole seconds. The looser `timeparse::parse_time` repairs
+/// set to whole seconds, which then has a colon ("15:27"). The looser
+/// `timeparse::parse_time` repairs
 /// tesseract's damage; glyphs read by a net need no repair, and a reading
 /// that lost its point ("27391") must not become a time.
 pub fn parse_print(text: &str) -> Option<i64> {
@@ -197,6 +198,7 @@ pub fn parse_print(text: &str) -> Option<i64> {
         Some(rest) => (true, rest),
         None => (false, t),
     };
+    let pointed = t.contains('.');
     let (whole, frac) = match t.split_once('.') {
         Some((w, f)) => {
             if f.len() != 2 || !f.bytes().all(|b| b.is_ascii_digit()) {
@@ -207,7 +209,11 @@ pub fn parse_print(text: &str) -> Option<i64> {
         None => (t, 0),
     };
     let parts: Vec<&str> = whole.split(':').collect();
-    if parts.is_empty() || parts.len() > 3 {
+    // A lone part with no point is a number, not a time: "9" and "7" were
+    // 36 of the 43 timers the finder offered in the log (2026-11-10, a
+    // scene with no timer on it), each moving the found layout's crop.
+    // No reader downstream takes a bare number, so nothing is lost.
+    if parts.is_empty() || parts.len() > 3 || (parts.len() == 1 && !pointed) {
         return None;
     }
     let mut secs: i64 = 0;
@@ -429,6 +435,8 @@ mod tests {
         assert_eq!(parse_print("0:27:05"), Some(1_625_000));
         for bad in [
             "27391",
+            "9",
+            "27",
             "1:05.3",
             "12.345",
             "1:60.00",
