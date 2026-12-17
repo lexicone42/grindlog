@@ -1257,7 +1257,14 @@ again a quarter hour later at the earliest — unless the layout it chose
 reads titles and names nothing either, a minute in, when the shun and
 the wait are both lifted: nothing may start on an unnamed foreign pane,
 so a layout that reads the timer and names nothing records nothing for
-as long as it holds the lock (two Double Dragon II attempts, once). A layout the judge
+as long as it holds the lock (two Double Dragon II attempts, once). That
+lift is taken once until the pane names something: taken on every hop, two
+layouts that both fit R.C. Pro-Am's timer, its pane named by nothing,
+traded the lock every 2m40s (about sixty releases on each of 2026-11-02
+and 11-04), and after the one lift the hops are a quarter hour apart. What
+the judge remembers (`lock::Judge`) is dropped when the stream has been
+gone a quarter hour, so a new broadcast's first scene is not judged on the
+last one's choice; a shorter drop is the same broadcast. A layout the judge
 chose has to prove itself: on it a pass with no title read counts against
 as well, until it names something. A
 foreign-named run in progress counts the pane as named whatever its
