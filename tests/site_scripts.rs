@@ -379,8 +379,10 @@ const SCHEMA: &str = "
     source TEXT NOT NULL, label TEXT NOT NULL, tag TEXT, frames INTEGER, parsed INTEGER, probing INTEGER,
     relocks INTEGER, counter_reads INTEGER, events TEXT, vod_id TEXT, vod_created_at_ms INTEGER);";
 
-/// 2026-12-01T12:00:00Z: an hour either side stays on one local date in
-/// any timezone the tests could run in, so "the day" is the same for all.
+/// 2026-12-01T12:00:00Z. The fixtures sit within two hours either side of
+/// it, and import-vod.sh is run with TZ=UTC (`Import::run`) so that is one
+/// local date wherever the tests run: the script groups by sqlite's
+/// 'localtime', and at UTC+13 the same rows would straddle midnight.
 const NOON: i64 = 1_796_126_400_000;
 
 fn sql(db: &Path, sql: &str) -> String {
@@ -454,6 +456,7 @@ impl Import {
         c.arg(self.path().join("scripts/import-vod.sh"))
             .arg("77")
             .args(args)
+            .env("TZ", "UTC")
             .env_remove("LIVE");
         if let Some(l) = live {
             c.env("LIVE", l);
