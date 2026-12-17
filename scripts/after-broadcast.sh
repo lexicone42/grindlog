@@ -98,6 +98,13 @@ say "vod $id ($last h): replaying into $out"
 [ "$dry" = 0 ] || { echo "=== dry run: BIG20_OUT=$out ./scripts/replay-big20.sh $id"; exit 0; }
 export OMP_THREAD_LIMIT=1
 BIG20_OUT=$out ./scripts/replay-big20.sh "$id" 2>&1 | tail -3
+# replay-big20.sh exits 1 when the bot did not finish the VOD (2026-12-16;
+# before that it exited 0 regardless). Its pass then holds an open session
+# that import-big20.sh would refuse, so the import line is not printed.
+if [ "${PIPESTATUS[0]}" != 0 ]; then
+  say "the replay did not finish; see $out/log-$id.txt (nothing to import)"
+  exit 1
+fi
 rows=$(sqlite3 -readonly "$out/vod-$id.db" "select count(*) from runs where category like '%run%'" 2>/dev/null)
 say "replayed: ${rows:-?} race-board row(s)"
 echo "=== import with: BIG20_OUT=$out ./scripts/import-big20.sh --replace-live --deploy $id"

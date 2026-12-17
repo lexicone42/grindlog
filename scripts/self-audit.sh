@@ -69,6 +69,12 @@
 # listed with their ids for a hand DELETE. SELF_AUDIT_PASS=<dir> compares an
 # existing pass instead of replaying (for a second look at a day).
 #
+# A replay that failed, or a pass with no closed session, is a failed audit:
+# one line in the log, exit 1, and the VOD is not marked done, so the next
+# run takes it again. Only one replay runs at a time ($SELF_AUDIT_OUT/
+# .self-audit.lock); a second self-audit that would replay says so and
+# exits 0.
+#
 # Environment: SELF_AUDIT_OUT (default self-audit/), SELF_AUDIT_PASS, LIVE
 # (default ninja-gaiden.db), SELF_AUDIT_LOG (default logs/self-audit.log),
 # SELF_AUDIT_ALERT, SELF_AUDIT_NICE (default 19), the rest as replay-big20.sh
@@ -128,13 +134,41 @@ fi
 
 pass=${SELF_AUDIT_PASS:-$out}
 if [ -z "${SELF_AUDIT_PASS:-}" ]; then
+  # One replay at a time. They run 8 to 14.5 hours (2953964521 took from
+  # 04:30 to 18:56 on 2026-12-10), so for most of an audited day one is in
+  # flight, and a second self-audit started by hand in that window picks the
+  # same VOD (done.txt is written only at the end) and replay-big20.sh
+  # deletes the database the first bot is still writing. Taken here, not at
+  # the top: a SELF_AUDIT_PASS comparison replays nothing and need not wait
+  # all day. The bot inherits the descriptor, so a self-audit killed while
+  # its bot carries on still holds the lock, which is right: the pass is
+  # still being written.
+  exec 9> "$out/.self-audit.lock"
+  flock -n 9 || { say "self-audit ${id} ($(date -Is)): another self-audit's replay (or a bot one left running) holds $out/.self-audit.lock; nothing done"; exit 0; }
   # The replay runs for hours and the next broadcast starts at 10:00 on the
   # same six cores: at nice 19 it takes only what the live bot leaves.
   BIG20_OUT="$out" BIG20_NICE="${SELF_AUDIT_NICE:-19}" scripts/replay-big20.sh "$id" > "$out/replay-$id.txt" 2>&1 || {
-    say "self-audit $id: replay failed; see $out/replay-$id.txt"; exit 1; }
+    say "self-audit $id: replay failed; not compared, not marked done (the next run tries it again); see $out/replay-$id.txt and $out/log-$id.txt"; exit 1; }
 fi
 db="$pass/vod-$id.db"
 [ -f "$db" ] || { say "self-audit $id: no pass at $db"; exit 1; }
+# A pass with no closed session did not finish, whatever its replay said,
+# and is not a day to compare: the bot opens the database before anything
+# else, so a lookup that failed at 04:30 leaves no session and a capture
+# that died leaves one open. Compared, the first gave an empty span, the
+# queries on it failed quietly and the block read LIVE-ONLY 0 REPLAY-ONLY 0
+# before marking the VOD done, never to be audited again; the second died
+# on sqlite's error with nothing in this log. import-marathons.sh and
+# import-big20.sh refuse such a pass the same way (2026-12-16).
+# A file sqlite cannot read (cut short, or with no schema in it) counts as
+# no session: left to set -e, the failed query ended the script here with
+# its error on stderr and, again, nothing in the log.
+nsess=$(q "$db" "SELECT COUNT(*) FROM sessions" 2>/dev/null) || nsess=0
+nopen=$(q "$db" "SELECT COUNT(*) FROM sessions WHERE ended_at_ms IS NULL" 2>/dev/null) || nopen="?"
+if [ "$nsess" = 0 ] || [ "$nopen" != 0 ]; then
+  say "self-audit $id: the replay did not finish ($nsess session(s), $nopen open in $db); not compared, not marked done"
+  exit 1
+fi
 
 lo=$(q "$db" "SELECT MIN(started_at_ms) FROM sessions")
 hi=$(q "$db" "SELECT MAX(ended_at_ms) FROM sessions")
