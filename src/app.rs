@@ -1724,6 +1724,56 @@ fn board_hold(marathon: bool, untracked: bool, board_lock: bool) -> Option<&'sta
 /// Header passes running that read as another game before a closing run
 /// with nothing to file it under is dropped (`close_would_fabricate`'s
 /// `foreign_pane`).
+/// How often an unbroken stretch of probing says it is still going.
+const PROBING_HEARTBEAT_MS: i64 = 10 * 60_000;
+
+/// The minutes probing has gone on, when it is time to say so again. The
+/// probe logs when it starts ("timer dark for 30 frames") and when it locks,
+/// and nothing between: on a marathon day the log went quiet for hours
+/// with no way to tell a bot that was searching from one that was stuck.
+/// `since` is (when probing began, when it was last said), in stream time.
+fn probing_heartbeat(since: &mut Option<(i64, i64)>, t: i64) -> Option<i64> {
+    let (began, said) = since.get_or_insert((t, t));
+    if t - *said < PROBING_HEARTBEAT_MS {
+        return None;
+    }
+    *said = t;
+    Some((t - *began) / 60_000)
+}
+
+/// Why the probe took one layout that fits the timer over the one it
+/// found first, in the words of the log line: what actually separated the
+/// two under the score (named, rows, tightness; tightness before rows on a
+/// pane that names another game), or that the first was shunned.
+/// `offered` is each fit's (layout, named, rows, pane area).
+fn takeover_reason(
+    offered: &[(usize, bool, usize, u64)],
+    winner: usize,
+    loser: usize,
+    foreign: bool,
+    loser_shunned: bool,
+) -> &'static str {
+    let of = |li: usize| offered.iter().find(|o| o.0 == li).copied();
+    let (Some(w), Some(l)) = (of(winner), of(loser)) else {
+        return "the layout found first does not fit the pane";
+    };
+    if loser_shunned {
+        "the layout found first was let go for naming nothing"
+    } else if w.1 && !l.1 {
+        if foreign {
+            "its pane names the other game"
+        } else {
+            "its pane names the board"
+        }
+    } else if foreign && w.3 != l.3 {
+        "the pane names another game: the tightest fit"
+    } else if w.2 > l.2 {
+        "its splits column reads more rows"
+    } else {
+        "its pane is the tighter fit"
+    }
+}
+
 const FOREIGN_PANE_PASSES: u32 = 2;
 
 /// Does a header the gate holds against the tracked game read as ANOTHER
@@ -3609,6 +3659,8 @@ pub async fn run(cfg: Config) -> Result<()> {
     // When a timer-granted lock was last let go for a pane naming nothing:
     // a pane nothing can read must not churn the lock every three passes.
     let mut last_unnamed_unlock_t: i64 = i64::MIN / 2;
+    // Since when no layout has held the timer, and when that was last said.
+    let mut probing_since: Option<(i64, i64)> = None;
     // The layout let go that way, shunned by the next lock's choice among the
     // layouts that fit the timer for the same quarter hour: the re-probe
     // picked the same layout back by its rows ("explains the timer too, and
@@ -4772,6 +4824,12 @@ pub async fn run(cfg: Config) -> Result<()> {
                             (f.named, f.n as u64, u64::MAX - f.area)
                         }
                     };
+                    // What each fit offered, for the line below: the choice was
+                    // logged by its winner alone, with a reason picked by branch
+                    // ("its splits column reads more rows" also when the rows
+                    // tied and the tighter pane won, or the loser was shunned).
+                    let offered: Vec<(usize, bool, usize, u64)> =
+                        fits.iter().map(|f| (f.li, f.named, f.n, f.area)).collect();
                     let mut best: Option<(bool, u64, u64)> = None;
                     let mut choice = (new_layout, new_off, new_regs.clone());
                     for f in fits {
@@ -4786,18 +4844,28 @@ pub async fn run(cfg: Config) -> Result<()> {
                         }
                     }
                     if choice.0 != new_layout {
-                        let named = best.is_some_and(|b| b.0);
+                        let reason = takeover_reason(
+                            &offered,
+                            choice.0,
+                            new_layout,
+                            foreign,
+                            shunned == Some(new_layout),
+                        );
+                        let fits_said = offered
+                            .iter()
+                            .map(|&(li, named, n, area)| {
+                                format!(
+                                    "{} {} {n} row(s) {area} px{}",
+                                    layout_names[li],
+                                    if named { "named" } else { "unnamed" },
+                                    if shunned == Some(li) { " shunned" } else { "" }
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ");
                         info!(
-                            "layout {:?} explains the timer too{}; taking it over {:?}",
-                            layout_names[choice.0],
-                            if foreign {
-                                ", and the pane names another game: the tightest fit"
-                            } else if named {
-                                ", and its pane names the board"
-                            } else {
-                                ", and its splits column reads more rows"
-                            },
-                            layout_names[new_layout]
+                            "layout {:?} explains the timer too, and {reason}; taking it over {:?} ({fits_said})",
+                            layout_names[choice.0], layout_names[new_layout]
                         );
                     }
                     (new_layout, new_off, new_regs) = choice;
@@ -5032,6 +5100,14 @@ pub async fn run(cfg: Config) -> Result<()> {
                 }
             }
             session_counts.probing += probe_t0.elapsed();
+            if lock.locked() {
+                probing_since = None;
+            } else if let Some(mins) = probing_heartbeat(&mut probing_since, t) {
+                info!(
+                    "still probing: {mins} min with no layout holding the timer ({} s of probing work this session)",
+                    session_counts.probing.as_secs()
+                );
+            }
         }
         prev_bright = if ocr_failed {
             None
@@ -7322,6 +7398,53 @@ mod tests {
             ..regs
         };
         assert!(pane_rect(&low, 800, 700).1 <= 56 - 12);
+    }
+
+    /// Probing says it is still going every ten minutes, counted from
+    /// where it began, and not before.
+    #[test]
+    fn probing_speaks_up_every_ten_minutes() {
+        let mut since = None;
+        assert_eq!(probing_heartbeat(&mut since, 1_000), None);
+        assert_eq!(probing_heartbeat(&mut since, 599_000), None);
+        assert_eq!(probing_heartbeat(&mut since, 601_000), Some(10));
+        assert_eq!(probing_heartbeat(&mut since, 900_000), None);
+        assert_eq!(probing_heartbeat(&mut since, 1_201_000), Some(20));
+        // A lock in between starts the count again.
+        since = None;
+        assert_eq!(probing_heartbeat(&mut since, 1_300_000), None);
+    }
+
+    /// The takeover line gives the reason that separated the two fits.
+    #[test]
+    fn the_takeover_reason_is_what_separated_the_fits() {
+        // (layout, named, rows, area)
+        let fits = [
+            (0, false, 5, 900),
+            (1, false, 6, 900),
+            (2, true, 5, 900),
+            (3, false, 5, 700),
+        ];
+        assert_eq!(
+            takeover_reason(&fits, 1, 0, false, false),
+            "its splits column reads more rows"
+        );
+        assert_eq!(
+            takeover_reason(&fits, 2, 1, false, false),
+            "its pane names the board"
+        );
+        assert_eq!(
+            takeover_reason(&fits, 3, 0, false, false),
+            "its pane is the tighter fit"
+        );
+        assert_eq!(
+            takeover_reason(&fits, 3, 0, true, false),
+            "the pane names another game: the tightest fit"
+        );
+        assert_eq!(
+            takeover_reason(&fits, 0, 1, false, true),
+            "the layout found first was let go for naming nothing"
+        );
     }
 
     /// A category line read where the title should be names no game, so it
