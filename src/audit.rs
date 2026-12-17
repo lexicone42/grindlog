@@ -164,6 +164,10 @@ pub struct Totals {
     pub duplicated: usize,
     /// Rows that never settled on a value and so say nothing either way.
     pub unsettled: usize,
+    /// Of those, the ones a roster names and nothing was recorded on: a game
+    /// of the event whose time the board never showed legibly (the pane's
+    /// crop clipping the last row), which `found/played` cannot count.
+    pub unread: usize,
     /// Every name a run was filed under, over the whole capture.
     pub names: BTreeSet<String>,
 }
@@ -197,7 +201,8 @@ pub fn run(cfg: &Config, dir: &Path) -> Result<Totals> {
     println!(
         "\nTOTAL over {} broadcasts: {} of {} played rows recorded, {} recorded the board \
          does not account for, {} filed under the wrong game, {} name(s) used twice in one \
-         broadcast, {} row(s) never settled",
+         broadcast, {} row(s) never settled, {} of them a roster game with \
+         nothing recorded",
         totals.broadcasts,
         totals.found,
         totals.played,
@@ -205,6 +210,7 @@ pub fn run(cfg: &Config, dir: &Path) -> Result<Totals> {
         totals.misfiled,
         totals.duplicated,
         totals.unsettled,
+        totals.unread,
     );
     println!(
         "TOTAL completions recorded: {} ({} canonical, {} unmatched) under {} distinct names",
@@ -990,6 +996,17 @@ fn score(b: &Broadcast, totals: &mut Totals) {
     let hit = |r: &KeyRow| b.recorded.iter().find(|c| near(c.cumulative_ms, r.last));
     let played: Vec<&KeyRow> = b.rows.iter().filter(|r| r.played).collect();
     let unsettled = b.rows.iter().filter(|r| r.unsettled()).count();
+    // A roster's game whose row never read and that nothing was recorded on:
+    // it is in neither `played` nor `found`, so a broadcast that lost its
+    // last game still scores 9/9. Said beside the score, not counted in it —
+    // a row he never reached reads the same way.
+    let unread = b
+        .rows
+        .iter()
+        .filter(|r| {
+            r.unsettled() && r.game.is_some() && !b.recorded.iter().any(|c| c.slot == r.slot)
+        })
+        .count();
     let found = played.iter().filter(|r| hit(r).is_some()).count();
     // A completion no played row accounts for. A row that never settled is
     // not evidence either way, so a completion on one is not counted against
@@ -1079,7 +1096,7 @@ fn score(b: &Broadcast, totals: &mut Totals) {
     // One machine-readable line per broadcast and per completion, for diffing
     // two runs of this against each other.
     println!(
-        "SUM {} {} {found}/{} extra={} misfiled={} dup={} unsettled={unsettled} recorded={}",
+        "SUM {} {} {found}/{} unread={unread} extra={} misfiled={} dup={} unsettled={unsettled} recorded={}",
         b.vod,
         b.event.as_deref().unwrap_or("-"),
         played.len(),
@@ -1106,6 +1123,7 @@ fn score(b: &Broadcast, totals: &mut Totals) {
     totals.misfiled += misfiled.len();
     totals.duplicated += duplicated.len();
     totals.unsettled += unsettled;
+    totals.unread += unread;
     totals.recorded += b.recorded.len();
     for c in &b.recorded {
         if c.unmatched {

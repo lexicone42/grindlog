@@ -165,7 +165,8 @@ Three rules that must not be got wrong:
   refused each row — see docs/marathons.md. It takes about a second over
   all 38 captures. Its denominator hides its own misses: a clipped row is
   filed as "never settled" and dropped from the count, so a broadcast that
-  lost a game can still print `9/9`.
+  lost a game can still print `9/9`. The `SUM` line's `unread=N` counts those rows where a
+  roster names them and nothing was recorded, and the nightly import logs it.
 
 The unit tests run without ffmpeg or tesseract. Anything that needs video
 needs `ffmpeg`; anything that reads splits, the counter or a fallback timer
