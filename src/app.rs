@@ -1382,32 +1382,51 @@ pub(crate) fn pane_rect(regs: &Regions, union_w: u32, union_h: u32) -> R {
 /// Asked for only when the first reading is in doubt: a word read above
 /// where the header starts, or a header short of its two lines (`named`
 /// false). A pane with nothing above it and both lines read costs no
-/// second pass. `counter` is the counter's top (union pixels, 1x) and its
-/// height; `letters` are the pass's words at `scale`.
+/// second pass. The strip ends where the counter does: the counter is
+/// right-aligned to the pane's edge, and that scene stands one more sprite
+/// against the edge beside it, which read as "ae" and "ey" on the ends of
+/// both lines. `counter` is the counter's rectangle (union pixels, 1x);
+/// `letters` are the pass's words at `scale`.
 fn header_strip(
-    counter: Option<(i64, u32)>,
+    counter: Option<R>,
     pane: R,
     splits_top: i64,
     letters: &[ocr::Word],
     scale: u32,
     named: bool,
 ) -> Option<R> {
-    let (counter_top, counter_h) = counter?;
+    let (counter_x, counter_top, counter_w, counter_h) = counter?;
+    let counter_top = counter_top as i64;
+    // The counter's rectangle is padded a few pixels past its digits.
+    let right = (counter_x + counter_w).saturating_sub(6);
     // The title's line: its caps stand about half a counter rectangle
     // above the counter's top (13 px of 31 on both of his scenes), and
     // the pane's own edge a few pixels over that.
-    let top = counter_top - (counter_h as i64 * 2 / 3).max(12);
+    let top = counter_top - (counter_h as i64 * 3 / 5).max(12);
     let sc = scale.max(1);
     let stray = letters
         .iter()
-        .any(|w| ((w.y + w.h) / sc) as i64 <= top && w.text.chars().any(char::is_alphanumeric));
+        .filter(|w| w.text.chars().any(char::is_alphanumeric))
+        .any(|w| {
+            let above = ((w.y + w.h) / sc) as i64 <= top;
+            let beside = w.x / sc >= right && ((w.y + w.h) / sc) as i64 <= splits_top;
+            above || beside
+        });
     if named && !stray {
         return None;
     }
     let top = top.max(pane.1 as i64);
     let bottom = splits_top.min((pane.1 + pane.3) as i64);
     // Two lines of header or there is nothing to read.
-    (bottom - top >= 24).then(|| (pane.0, top as u32, pane.2, (bottom - top) as u32))
+    let right = right.min(pane.0 + pane.2);
+    // From the counter leftward, not from the pane rectangle's own left
+    // edge: that edge follows whichever layout's crops the probe locked,
+    // and on 2026-12-14 it locked one whose crops begin 40 px inside the
+    // pane ("ya Gaiden (NES)", three passes running). The header is
+    // centred over a pane some 530 px wide that ends at the counter.
+    let left = right.saturating_sub(520).min(pane.0);
+    (bottom - top >= 24 && right > left + 40)
+        .then(|| (left, top as u32, right - left, (bottom - top) as u32))
 }
 
 async fn measure_pane(
@@ -1515,9 +1534,10 @@ async fn measure_pane(
     let mut readings = pane_readings(&words, &letters, UP, timer, splits_top);
     // The header again, off its own strip, when something above the pane
     // got into the first reading of it (see `header_strip`).
-    let counter = geom
-        .and_then(|g| g.counter)
-        .map(|c| (timer.1 as i64 + c.1 as i64, c.3));
+    let counter = geom.and_then(|g| g.counter).and_then(|c| {
+        let (x, y) = (timer.0 as i64 + c.0 as i64, timer.1 as i64 + c.1 as i64);
+        (x >= 0 && y >= 0).then_some((x as u32, y as u32, c.2, c.3))
+    });
     let named = board.title.is_some() && board.subtitle.is_some();
     if let Some(strip) = header_strip(counter, pane, splits_top, &letters, UP, named) {
         let sub =
@@ -7337,7 +7357,7 @@ mod tests {
         // from y=411, sprites to y=440, title at 449, counter rectangle
         // at 462 (31 high), first row at 500.
         let pane = (213, 411, 414, 546);
-        let counter = Some((462, 31));
+        let counter = Some((486, 462, 131, 31));
         let title = word("Gaiden", 449);
         let sprite = word("Rg", 418);
         // Both lines read and nothing above them: no second pass.
@@ -7347,7 +7367,16 @@ mod tests {
         );
         // A word where the sprites are: the strip, clear of them.
         let strip = header_strip(counter, pane, 500, &[sprite, title.clone()], 2, true);
-        assert_eq!(strip, Some((213, 442, 414, 58)));
+        assert_eq!(strip, Some((91, 444, 520, 56)));
+        // So is a word beside the counter, past the pane's edge.
+        let beside = ocr::Word {
+            x: 615 * 2,
+            ..word("ae", 452)
+        };
+        assert_eq!(
+            header_strip(counter, pane, 500, &[beside, title.clone()], 2, true),
+            strip
+        );
         // A header short of a line is re-read too, stray word or none.
         assert_eq!(header_strip(counter, pane, 500, &[title], 2, false), strip);
         // No counter placed, nothing to go by; and no room, nothing to read.

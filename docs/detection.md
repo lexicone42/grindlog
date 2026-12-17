@@ -213,7 +213,23 @@ box with a small margin, plus a line of headroom above the highest crop:
 the header sits there, and a measurement that placed the rows one line
 low (2026-10-21, after a re-anchor) pulled the top edge down over the
 title for an hour — rows and counter still read, the category line read as
-the title, nothing named the pane, and five finishes went unrecorded. A
+the title, nothing named the pane, and five finishes went unrecorded.
+That headroom has a cost on a scene that draws something there. Since
+Arcathlon 2 (2026-12-14) he runs Ninja Gaiden inside the marathon's
+scene, which stands a row of sprites on the pane's top edge and one more
+against its right edge beside the counter: the page analysis bent over
+them, the header came back as nothing, as "al en", as "Rg ae" with
+"Any% ey" under it, the gate held the header against the board, and on
+three days all but one run went unrecorded. So when a pass has placed the
+counter and the header is in doubt (a word read above where the header
+starts or beside the counter, or a header short of its two lines) the
+header is read once more off its own strip (`header_strip`): from one
+line above the counter down to the first row, and from the counter's
+right edge 520 px leftward, since LiveSplit's title component is the
+game over the category with the counter right-aligned on the second
+line. A title read off the strip replaces the pass's. On the replay of
+2026-12-15 that took the day from one run of six to all six with no
+header misread. A pane with nothing around it costs no second pass. A
 second, unrestricted sparse-text pass over the
 same crop reads the letters: at every lock (with `[splits]` enabled) and
 again every 60 s while locked, the bot reads the title row above the splits
@@ -569,7 +585,11 @@ And one rule that is not about naming: a run that closes while the header
 has read as another game on two passes running — not a fragment of the
 tracked game's, and not a damaged read of its name by the same test the
 vote uses, which at 480p once dropped eight of thirteen Ninja Gaiden
-attempts, every one under thirty seconds, as fabrications — and nothing
+attempts, every one under thirty seconds, as fabrications; and not a
+category line standing where the title should be ("Any% Boy", the
+tracked game's own second line with the first lost, which twice in ten
+minutes on 2026-12-15 was enough to drop an 11:43.9 finish while the
+gate was clear) — and nothing
 has named it yet, is dropped
 (`close_would_fabricate`). Dragon Warrior II's "Any%" line matches the
 tracked game's, so the gate stayed undecided, and a run closing then was
