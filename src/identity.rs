@@ -1102,13 +1102,28 @@ impl TitleVote {
 
     /// The best-attested spelling in use of the category `line` reads as, if
     /// any: a misread that got into the database files a row or two, the
-    /// spelling in use hundreds, and the race's goals outrank both.
+    /// spelling in use hundreds, and the race's goals outrank both. A
+    /// spelling the line is the whole of, met on [`MET_PASSES`] passes or
+    /// rows, comes before one it is only a piece of: Mini Putt's "Deluxe"
+    /// (three rows) is a piece of Celeste's "Glitchless Deluxe" (102), and
+    /// by count alone it was filed as that. Under the threshold a piece
+    /// still goes to the longer spelling, since every line is the whole of
+    /// itself from the pass it is first noted on.
     fn known_spelling(&self, line: &str) -> Option<String> {
-        self.known_categories
-            .iter()
-            .filter(|(k, _)| same_category(line, k))
-            .max_by_key(|(k, n)| (*n, k.chars().count()))
-            .map(|(k, _)| k.clone())
+        let best = |whole: bool| {
+            self.known_categories
+                .iter()
+                .filter(|(k, n)| {
+                    if whole {
+                        *n >= MET_PASSES && whole_category(line, k)
+                    } else {
+                        same_category(line, k)
+                    }
+                })
+                .max_by_key(|(k, n)| (*n, k.chars().count()))
+                .map(|(k, _)| k.clone())
+        };
+        best(true).or_else(|| best(false))
     }
 
     /// A category line as read, snapped to a spelling already in use: the
@@ -1542,6 +1557,31 @@ mod tests {
             Some(("Mega Man 6".into(), Some("Big 20 #23".into())))
         );
         assert_eq!(m.observe(Some("Mega hian"), None, 8, &cfg, 60_000), None);
+    }
+
+    /// A category that is a piece of another game's longer one keeps its
+    /// own spelling once it has been met: Mini Putt's "Deluxe" had three
+    /// rows and Celeste's "Glitchless Deluxe" 102, and the count alone
+    /// filed the next Deluxe run as Glitchless Deluxe. A piece nobody has
+    /// met still goes to the spelling it is a piece of.
+    #[test]
+    fn a_met_category_is_not_a_piece_of_a_longer_one() {
+        let mut v = TitleVote::default();
+        v.know_games(crate::known::Known::shipped());
+        v.know_categories(vec![
+            ("Deluxe".into(), 3),
+            ("Glitchless Deluxe".into(), 102),
+        ]);
+        assert_eq!(v.file_category("Mini Putt", "Deluxe", 0), "Deluxe");
+        assert_eq!(v.settle_category("Deluxe"), "Deluxe");
+        assert_eq!(v.settle_category("Deluxc"), "Deluxe");
+        assert_eq!(v.settle_category("Glitchless"), "Glitchless Deluxe");
+        let mut unmet = TitleVote::default();
+        unmet.know_categories(vec![
+            ("Deluxe".into(), 2),
+            ("Glitchless Deluxe".into(), 102),
+        ]);
+        assert_eq!(unmet.settle_category("Deluxe"), "Glitchless Deluxe");
     }
 
     /// A category line is snapped to a spelling in use — the line last read
