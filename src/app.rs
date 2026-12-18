@@ -2872,10 +2872,15 @@ fn retags(current: Option<&str>, want: &str, recorded: usize) -> bool {
 /// entry tracks by its rows? Said in the log and the session's events when
 /// one is taken up and when it is let go, because for as long as it stands
 /// the timer records nothing. A marathon being tracked is not asked.
+///
+/// `own_latest` is the tracked game's latest attempt number
+/// ([`tracked_latest`]): a pass showing that game's own counter reads as its
+/// pane, whatever its header reads (`marathon::sighting_with_counter`).
 fn watch_untracked(
     board: &Board,
     cfg: &Config,
     tracked: bool,
+    own_latest: Option<i64>,
     watch: &mut marathon::Untracked,
     health: &mut db::SessionHealth,
     at_ms: i64,
@@ -2884,7 +2889,9 @@ fn watch_untracked(
         watch.clear();
         return;
     }
-    match watch.observe(marathon::sighting(board, cfg, at_ms)) {
+    match watch.observe(marathon::sighting_with_counter(
+        board, cfg, at_ms, own_latest,
+    )) {
         Some(true) => {
             info!(
                 "event board {:?}: a marathon nothing here tracks by its rows; its timer is the event's total and records nothing until the board goes",
@@ -2898,6 +2905,20 @@ fn watch_untracked(
         }
         None => {}
     }
+}
+
+/// The tracked game's latest attempt number: what its counter tracker last
+/// believed, or, before it has read one this session, the highest recorded
+/// for the game when the session began (`floor`).
+fn tracked_latest(
+    counters: &std::collections::HashMap<(String, String), crate::counter::CounterTracker>,
+    cfg: &Config,
+    floor: Option<i64>,
+) -> Option<i64> {
+    counters
+        .get(&(cfg.game.name.clone(), cfg.game.category.clone()))
+        .and_then(|c| c.last())
+        .or(floor)
 }
 
 /// File what a pass, or the broadcast's end, returned: a run each, said in the
@@ -3699,16 +3720,8 @@ pub async fn run(cfg: Config) -> Result<()> {
     // that game has already been seen at — its counter cannot go back
     // below that without being another splits file.
     let mut pane_game: Option<String> = None;
-    let fingerprint = identity::Fingerprint::of(
-        &cfg,
-        sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT MAX(ls_attempt) FROM runs WHERE game = ? AND category = ?",
-        )
-        .bind(&cfg.game.name)
-        .bind(&cfg.game.category)
-        .fetch_one(&pool)
-        .await?,
-    );
+    let tracked_floor = db::max_ls_attempt(&pool, &cfg.game.name, &cfg.game.category).await?;
+    let fingerprint = identity::Fingerprint::of(&cfg, tracked_floor);
     let mut pane_identity = identity::Identity::new(&cfg);
     // Where a run goes when the pane is timing something else, with
     // `follow_title = "track"`. Set by `apply_identity` on every pane pass
@@ -4952,6 +4965,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                                 &board,
                                 &cfg,
                                 marathon_active,
+                                tracked_latest(&counters, &cfg, tracked_floor),
                                 &mut untracked,
                                 &mut health,
                                 at_ms,
@@ -5905,6 +5919,7 @@ pub async fn run(cfg: Config) -> Result<()> {
                         &board,
                         &cfg,
                         marathon_active,
+                        tracked_latest(&counters, &cfg, tracked_floor),
                         &mut untracked,
                         &mut health,
                         at_ms,

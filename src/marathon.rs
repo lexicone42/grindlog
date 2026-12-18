@@ -841,6 +841,66 @@ pub fn sighting(board: &Board, cfg: &Config, at_ms: i64) -> Sighting {
     }
 }
 
+/// How far a pane's attempt counter may stand below the tracked game's latest
+/// number and still be that game's own: a misread last digit, or a run he
+/// deleted from the splits file.
+pub const OWN_COUNTER_BELOW: i64 = 10;
+/// And how far above it: the attempts made off stream between broadcasts.
+/// Over the 61 sessions recorded to 2026-12-17 his counter moved a median of
+/// 1 and at most 121 from one session's last attempt to the next's first.
+pub const OWN_COUNTER_ABOVE: i64 = 500;
+/// The smallest latest number the counter is a fingerprint at. Every splits
+/// file starts from 1, an event board's own counter reads 4, 16, 222, and a
+/// game seen a few hundred times cannot be told from one by its count.
+pub const OWN_COUNTER_MIN: i64 = 1_000;
+
+/// Whether the pane shows the tracked game's own LiveSplit attempt counter:
+/// a number within [`OWN_COUNTER_BELOW`] under and [`OWN_COUNTER_ABOVE`]
+/// over `latest`, the number that game last read (or the highest recorded
+/// for it before the session). None says nothing, and so does a latest
+/// number under [`OWN_COUNTER_MIN`].
+pub fn own_counter(board: &Board, latest: Option<i64>) -> bool {
+    let (Some(latest), Some(read)) = (latest, board.counter.as_deref()) else {
+        return false;
+    };
+    let Ok(n) = read.trim().parse::<i64>() else {
+        return false;
+    };
+    latest >= OWN_COUNTER_MIN
+        && (latest - OWN_COUNTER_BELOW..=latest + OWN_COUNTER_ABOVE).contains(&n)
+}
+
+/// [`sighting`], with the tracked game's attempt counter heard: a pass that
+/// says nothing either way but shows that counter ([`own_counter`]) reads as
+/// something else. An event board never shows it: over the 226 board logs
+/// on the reference box on 2026-12-18 (arcathlon-db, arcathlon-db2,
+/// self-audit, reanalyse-db, race-audit; 201 with a number recorded before
+/// the broadcast), no pass heard by the counter while a board stood had a
+/// sighting of that board after it, and the board went earlier on 8, each
+/// after its last sighting (`sightings_over_board_logs` with
+/// `NG_COUNTER_FLOORS`). The tracked game's pane shows it on every pass,
+/// including the ones whose header reads nothing.
+///
+/// On 2026-12-14 (VOD 2958712162) he ran Ninja Gaiden after Arcathlon #1.
+/// Its pane came up at 20533 s with counter 97571; its header read nothing
+/// on eleven of the next sixteen passes, a damaged "NES) é" over "Any%" on
+/// the rest, and with a pass that says nothing counting for neither the
+/// board stood until 21193 s, nine minutes into an 11:48.5 finish. The
+/// three resets before that run fell inside it. Heard by its counter, the
+/// pane lets the board go on its third pass, at 20593 s, before the first
+/// of them.
+pub fn sighting_with_counter(
+    board: &Board,
+    cfg: &Config,
+    at_ms: i64,
+    latest: Option<i64>,
+) -> Sighting {
+    match sighting(board, cfg, at_ms) {
+        Sighting::Silent if own_counter(board, latest) => Sighting::Other,
+        s => s,
+    }
+}
+
 /// Whether an untracked event board is up, across pane passes: taken up on
 /// [`UNTRACKED_TAKE_UP`] sightings running and let go on
 /// [`UNTRACKED_LET_GO`] passes running that read as something else, the way
@@ -865,8 +925,10 @@ pub fn sighting(board: &Board, cfg: &Config, at_ms: i64) -> Sighting {
 ///   eleven days.
 ///
 /// What it costs: after a marathon, practice on a pane whose header reads as
-/// neither a shipped game nor a category on three passes running is not
-/// recorded for the rest of that broadcast. On the eleven days the board was
+/// neither a shipped game nor a category on three passes running, and that
+/// does not show the tracked game's own attempt counter
+/// ([`sighting_with_counter`]), is not recorded for the rest of that
+/// broadcast. On the eleven days the board was
 /// let go between 3 and 96 minutes after its last sighting, every time
 /// before the first practice run after it finished (on 11-13 one attempt he
 /// reset at five minutes had started 39 s earlier, and is not recorded).
@@ -9248,6 +9310,116 @@ mod event_boards {
         assert_eq!(w.observe(Sighting::Event), None);
     }
 
+    /// The tracked game's own counter, and only near the number it last
+    /// read: a few under for a misread digit, a few hundred over for the
+    /// attempts between broadcasts; nothing for a game with no number yet,
+    /// one still in the hundreds, or a reading that is not a number.
+    #[test]
+    fn the_tracked_games_counter_is_known_near_its_latest_number() {
+        let with = |c: Option<&str>| Board {
+            counter: c.map(str::to_string),
+            ..Board::default()
+        };
+        let latest = Some(97_571);
+        assert!(own_counter(&with(Some("97571")), latest));
+        assert!(own_counter(&with(Some("97575")), latest));
+        assert!(own_counter(&with(Some("97562")), latest));
+        assert!(own_counter(&with(Some("98000")), latest));
+        assert!(!own_counter(&with(Some("97560")), latest));
+        assert!(!own_counter(&with(Some("98072")), latest));
+        // An event board's own counter, and a digit lost off the tracked one.
+        for c in ["4", "222", "9512", "9757"] {
+            assert!(!own_counter(&with(Some(c)), latest), "{c}");
+        }
+        assert!(!own_counter(&with(None), latest));
+        assert!(!own_counter(&with(Some("97 571")), latest));
+        assert!(!own_counter(&with(Some("97571")), None));
+        assert!(!own_counter(&with(Some("222")), Some(220)));
+    }
+
+    /// The counter turns a pass that said nothing into the tracked game's
+    /// pane, and nothing else: an event board's header or rows still say
+    /// event whatever counter is under them, and a pass that already reads
+    /// as something else stays so.
+    #[test]
+    fn the_tracked_games_counter_speaks_only_where_the_pane_said_nothing() {
+        let cfg = live();
+        let at = day(12, 14);
+        let latest = Some(97_571);
+        let row = |cells: &[&str]| BoardRow {
+            name: None,
+            cells: cells.iter().map(|c| c.to_string()).collect(),
+            y: 0,
+        };
+        let ng = Board {
+            title: None,
+            subtitle: None,
+            counter: Some("97573".into()),
+            rows: (0..6).map(|_| row(&["0:47.6", "0:47.6"])).collect(),
+        };
+        assert_eq!(sighting(&ng, &cfg, at), Sighting::Silent);
+        assert_eq!(
+            sighting_with_counter(&ng, &cfg, at, latest),
+            Sighting::Other
+        );
+        assert_eq!(sighting_with_counter(&ng, &cfg, at, None), Sighting::Silent);
+        let headed = Board {
+            title: Some("Arcathlon".into()),
+            ..ng.clone()
+        };
+        assert_eq!(sighting(&headed, &cfg, at), Sighting::Event);
+        assert_eq!(
+            sighting_with_counter(&headed, &cfg, at, latest),
+            Sighting::Event
+        );
+        let named = Board {
+            title: Some("NES) é".into()),
+            subtitle: Some("Any%".into()),
+            ..ng.clone()
+        };
+        assert_eq!(
+            sighting_with_counter(&named, &cfg, at, latest),
+            Sighting::Other
+        );
+    }
+
+    /// 2026-12-14, from 18000 s (tests/fixtures/untracked/): Arcathlon #1's
+    /// board is taken up on its last sightings, and the Ninja Gaiden pane
+    /// after it reads nothing in its header on most passes. Without the
+    /// counter the board stood until 21193 s, nine minutes into the run that
+    /// started at about 20640 s; heard by the counter it goes on the pane's
+    /// third pass, before that run and the three resets ahead of it.
+    #[test]
+    fn an_untracked_board_is_let_go_by_the_tracked_games_counter() {
+        let cfg = live();
+        let p = format!(
+            "{}/tests/fixtures/untracked/2026-12-14-boards-2958712162-tail.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let log = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let stood = |latest: Option<i64>| {
+            let mut w = Untracked::default();
+            let mut out: Vec<(i64, i64)> = Vec::new();
+            for (t, at_ms, b) in log.lines().filter_map(logged_board) {
+                match w.observe(sighting_with_counter(&b, &cfg, at_ms, latest)) {
+                    Some(true) => out.push((t, i64::MAX)),
+                    Some(false) => out.last_mut().expect("taken up first").1 = t,
+                    None => {}
+                }
+            }
+            out
+        };
+        let before = stood(None);
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert!(before[0].0 < 18_300, "{before:?}");
+        assert_eq!(before[0].1, 21_193, "{before:?}");
+        // The highest number recorded for the game before that broadcast.
+        let after = stood(Some(97_571));
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(after[0].0, before[0].0);
+        assert!(after[0].1 < 20_640, "{after:?}");
+    }
+
     /// One line of a board log (`boards-<vod>.jsonl`) as the board the pass
     /// read, with the pass's place in the video and its wall time.
     fn logged_board(line: &str) -> Option<(i64, i64, Board)> {
@@ -9275,7 +9447,7 @@ mod event_boards {
         let b = Board {
             title: text_of("title"),
             subtitle: text_of("subtitle"),
-            counter: None,
+            counter: text_of("counter"),
             rows,
         };
         Some((
@@ -9375,6 +9547,14 @@ mod event_boards {
     /// first sighting to its last how many passes it did NOT stand for
     /// (which should be the one before it was taken up). `NG_SIGHTING_TRACE`
     /// prints every pass.
+    ///
+    /// `NG_COUNTER_FLOORS=<file>` (`<vod> <number>` lines: the tracked
+    /// game's highest attempt number recorded before that broadcast) adds a
+    /// line for each broadcast it names: how many passes the tracked game's
+    /// counter turned from saying nothing to something else
+    /// (`sighting_with_counter`), how many of those fell while a board stood
+    /// with a sighting of it still to come (which must be none), and where
+    /// the board was let go without the counter and with it.
     #[test]
     #[ignore = "needs NG_BOARD_LOGS=<a directory of boards-<vod>.jsonl>"]
     fn sightings_over_board_logs() {
@@ -9393,8 +9573,34 @@ mod event_boards {
             .collect();
         files.sort();
         let trace = std::env::var("NG_SIGHTING_TRACE").is_ok();
+        // `<vod> <latest>` lines: the tracked game's highest attempt number
+        // recorded before that broadcast, which turns on the counter
+        // (`sighting_with_counter`) for that broadcast's log.
+        let floors: HashMap<String, i64> = std::env::var("NG_COUNTER_FLOORS")
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let (v, n) = l.split_once(' ')?;
+                Some((v.to_string(), n.trim().parse().ok()?))
+            })
+            .collect();
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let vod = f
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("boards-"))
+                .and_then(|n| n.strip_suffix(".jsonl"))
+                .unwrap_or_default();
+            let latest = floors.get(vod).copied();
+            let mut heard = Untracked::default();
+            // Passes the counter changed, and when each watcher let go.
+            let (mut flips, mut gone_before, mut gone_after) = (Vec::new(), Vec::new(), Vec::new());
+            // Per pass: heard by the counter, the board standing before it,
+            // and a sighting.
+            let mut heard_at: Vec<(bool, bool, bool)> = Vec::new();
             let (mut n, mut ev, mut headed, mut other, mut silent, mut ups) = (0, 0, 0, 0, 0, 0);
             // Per pass: was it a sighting, and did the board stand after it?
             let mut passes: Vec<(bool, bool)> = Vec::new();
@@ -9416,13 +9622,28 @@ mod event_boards {
                     Sighting::Other => other += 1,
                     Sighting::Silent => silent += 1,
                 }
-                if w.observe(s) == Some(true) {
+                let stood = w.in_force();
+                let o = w.observe(s);
+                if o == Some(true) {
                     ups += 1;
                 }
+                if o == Some(false) {
+                    gone_before.push(t);
+                }
+                let sc = sighting_with_counter(&b, &cfg, at_ms, latest);
+                if sc != s {
+                    flips.push(t);
+                }
+                if heard.observe(sc) == Some(false) {
+                    gone_after.push(t);
+                }
+                heard_at.push((sc != s, stood, s == Sighting::Event));
                 if trace {
                     println!(
-                        "PASS {t} {s:?} {} title {:?} / {:?}, {} rows: {}",
+                        "PASS {t} {s:?} {} heard {sc:?} {} counter {:?} title {:?} / {:?}, {} rows: {}",
                         if w.in_force() { "up" } else { "--" },
+                        if heard.in_force() { "up" } else { "--" },
+                        b.counter,
                         b.title,
                         b.subtitle,
                         b.rows.len(),
@@ -9445,6 +9666,19 @@ mod event_boards {
                 "{}: {n} passes, {ev} event ({headed} by the header), {other} other, {silent} silent; taken up {ups}x, and of the {span} passes from the first sighting to the last it did not stand for {bare}",
                 f.file_name().and_then(|n| n.to_str()).unwrap_or_default()
             );
+            if let Some(latest) = latest {
+                // A pass heard by the counter while the board stood, with a
+                // sighting after it before the board went: the counter heard
+                // on the event board itself.
+                let inside = (0..heard_at.len())
+                    .filter(|&i| heard_at[i].0 && heard_at[i].1)
+                    .filter(|&i| heard_at[i + 1..].iter().take_while(|p| p.1).any(|p| p.2))
+                    .count();
+                println!(
+                    "  counter {latest}: {} pass(es) heard by it, {inside} while the board stood with a sighting still to come; let go at {gone_before:?} -> {gone_after:?}",
+                    flips.len()
+                );
+            }
         }
     }
 }
