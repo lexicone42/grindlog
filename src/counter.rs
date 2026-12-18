@@ -73,7 +73,7 @@ impl CounterTracker {
         }
     }
 
-    #[cfg(test)]
+    /// The number it believes now: the last one adopted, or the seed.
     pub fn last(&self) -> Option<i64> {
         self.last
     }

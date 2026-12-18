@@ -282,7 +282,14 @@ Three rules, none of them configuration:
   something else let it go: the tracked game's header, or, over two split
   rows or more, a header with a shipped game or a category on one of its
   lines ("Kid Icarus" over "Any%"), which is what a practice pane's header
-  is. Nothing else does but the end of the broadcast. A header nothing can
+  is. A pass that would otherwise say nothing counts the same way when the
+  pane shows the tracked game's own LiveSplit attempt counter, a number
+  within 10 under and 500 over the last one it read
+  (`marathon::sighting_with_counter`): the Ninja Gaiden pane after a
+  marathon often reads no header at all, and on 2026-12-14 that kept the
+  board up nine minutes into an 11:48 run and over the three resets before
+  it. No event board in the 226 board logs on the box shows such a number.
+  Nothing else lets it go but the end of the broadcast. A header nothing can
   place over rows without names says nothing, because that is how this
   board reads under crops that do not fit it ("In #6 ee" for "Arcathlon
   #6", for two hours of 2026-11-16), and neither a time limit nor the timer
