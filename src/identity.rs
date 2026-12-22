@@ -2958,6 +2958,42 @@ mod known_games {
             v.file_category("Moon Crystal", "Warpless", 4 * MIN),
             "Warpless"
         );
+        // Die Hard's "Any% (Beginner)", 2026-12-21: the reader hangs a scrap
+        // on the line or reads the scrap alone, the first legible read of
+        // the evening was already damaged, and sixty runs went under twelve
+        // categories. A scrap alone never reaches here (under three letters
+        // it is not a line), so what it must not do is displace the line.
+        let mut v = vote();
+        v.saw_roster("Die Hard", Some("Big 20 #23"), Some("ny% (Beginner) ee"), 0);
+        assert_eq!(v.roster_line(0), Some("Any% Beginner"));
+        for scrap in ["ee", "oe", "2e", "se", "soe", "seo", "oo"] {
+            v.saw_roster("Die Hard", Some("Big 20 #23"), Some(scrap), MIN);
+            v.saw_roster("Die Hard", Some("Big 20 #23"), Some(scrap), MIN);
+            v.saw_roster("Die Hard", Some("Big 20 #23"), Some(scrap), MIN);
+            assert_eq!(
+                v.line_of("Die Hard", MIN),
+                Some("Any% Beginner"),
+                "{scrap:?}"
+            );
+        }
+        for line in [
+            "ny% Beginner ee",
+            "ny% Beginner",
+            "ny% Beginner oe",
+            "ny% Beginner 2s",
+            "Beginner ee",
+            "Beginner ees",
+            "1% Beginner",
+            "Beginner",
+            "soe",
+            "2eo",
+        ] {
+            assert_eq!(
+                v.file_category("Die Hard", line, MIN),
+                "Any% Beginner",
+                "{line:?}"
+            );
+        }
         let mut v = vote();
         let celeste = "Celeste Mario's Zap n Dash";
         v.saw_roster(celeste, Some("Big 20 #23"), Some("Glitchless (Deluxe)"), 0);
@@ -3046,14 +3082,26 @@ mod known_games {
                             (g, c, "roster")
                         }
                     };
-                    let c = c.or_else(|| {
+                    // And a game of the race once the race is over: the line
+                    // under its header, in the goal's spelling when it is
+                    // the goal (`app::apply_identity`).
+                    let goal =
+                        crate::roster::race_goal_of(&g).filter(|_| crate::roster::race_over(at));
+                    let c = if goal.is_some() || c.is_none() {
                         let read = sub
                             .map(display_category)
                             .filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 3)
                             .map(|l| v.file_category(&g, &l, at))
                             .or_else(|| v.line_of(&g, at).map(str::to_string));
-                        v.tallied_category(&g).or(read)
-                    });
+                        match goal {
+                            None => v.tallied_category(&g).or(read),
+                            Some(goal) => {
+                                read.map(|l| if same_category(&l, &goal) { goal } else { l })
+                            }
+                        }
+                    } else {
+                        c
+                    };
                     format!("{g} | {} [{road}]", c.unwrap_or_default())
                 } else if let Some((g, c)) = voted {
                     *reads.entry(format!("{g} <- {title}")).or_insert(0) += 1;

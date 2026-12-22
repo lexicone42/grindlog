@@ -90,3 +90,11 @@ categories = ["Any%"]
 [[game]]
 name = "New Ghostbusters II"
 categories = ["JP Any%"]
+
+# Practised on its own pane from 2026-12-21, after Arcathlon #6. The pane
+# prints "Any% (Beginner)" and the reader hangs a scrap on it or reads the
+# scrap alone ("ny% (Beginner) ee", "ee", "2e"): sixty runs that evening were
+# filed under twelve categories.
+[[game]]
+name = "Die Hard"
+categories = ["Any% Beginner"]
