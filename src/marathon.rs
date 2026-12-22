@@ -3493,23 +3493,53 @@ impl Marathon {
                     .and_then(|n| self.unique_slot(&n))
             })
             .collect();
-        // A slot claimed by two rows identifies neither.
-        let mut last: Option<(usize, usize)> = None; // (row, slot)
-        let mut first_offset = None;
-        for (i, claim) in claims.iter().enumerate() {
-            let Some(j) = *claim else { continue };
-            if claims.iter().filter(|c| **c == Some(j)).count() > 1 {
-                continue;
-            }
-            if let Some((lr, ls)) = last {
-                if j <= ls || j - ls < i - lr {
+        // A first anchor two slots or more below its row says the board has
+        // scrolled, and the rows under it are continued from it below. A row
+        // under it that names a slot ABOVE the one it was anchored to says
+        // it has not: those slots are still on screen, and the anchor is a
+        // row whose name read as part of another game's. 2026-12-18's first
+        // row, "Castlevania III" clipped to its numeral and read "Ili", is in
+        // "Journey to Silius" two slots down; "Duck Tales" under it named
+        // slot 1, and the continuation still put all ten rows two slots
+        // down, then four, then six, on slots made for them: three of the
+        // ten games were never filed. Such an anchor is set aside and the
+        // rows are anchored again without it.
+        let mut refused: Vec<usize> = Vec::new();
+        let (last, first_offset) = loop {
+            out.iter_mut().for_each(|o| *o = None);
+            // A slot claimed by two rows identifies neither.
+            let mut last: Option<(usize, usize)> = None; // (row, slot)
+            let mut first: Option<(usize, usize)> = None;
+            for (i, claim) in claims.iter().enumerate() {
+                let Some(j) = *claim else { continue };
+                if refused.contains(&i) {
                     continue;
                 }
+                if claims.iter().filter(|c| **c == Some(j)).count() > 1 {
+                    continue;
+                }
+                if let Some((lr, ls)) = last {
+                    if j <= ls || j - ls < i - lr {
+                        continue;
+                    }
+                }
+                out[i] = Some(j);
+                first.get_or_insert((i, j));
+                last = Some((i, j));
             }
-            out[i] = Some(j);
-            first_offset.get_or_insert(j - i);
-            last = Some((i, j));
-        }
+            let contradicted = first.filter(|(fr, fs)| {
+                fs.saturating_sub(*fr) >= 2
+                    && claims
+                        .iter()
+                        .enumerate()
+                        .skip(fr + 1)
+                        .any(|(i, c)| !refused.contains(&i) && c.is_some_and(|j| j < *fs))
+            });
+            match contradicted {
+                Some((fr, _)) => refused.push(fr),
+                None => break (last, first.map(|(i, j)| j.saturating_sub(i))),
+            }
+        };
         if let (Some((lr, ls)), Some(off)) = (last, first_offset) {
             if off < 2 {
                 return (out, superseded);
@@ -4200,6 +4230,62 @@ mod tests {
     /// on real broadcasts, in the fixtures below and in [`crate::roster`].
     fn tracker() -> Marathon {
         Marathon::new("Arcathlon".into(), Arc::default())
+    }
+
+    /// 2026-12-18's board as three passes a minute apart read it, forty
+    /// minutes in and nothing finished yet: the first row's name clipped to
+    /// its numeral, read "Ill" and then, once, "Ili", which is in "Journey
+    /// to Silius" two rows down. The rows stay on the ten slots they had.
+    #[test]
+    fn a_first_row_read_as_part_of_a_lower_game_does_not_scroll_the_board() {
+        let pass = |first: &str, third: &str| {
+            board(
+                Some("Arcathlon #5"),
+                vec![
+                    row(first, &["36:03", "36:03"]),
+                    row("Duck Tales", &["8:03"]),
+                    row(third, &["18:26", "1:02:33"]),
+                    row("Kabuki Quantum Fighter", &["14:04", "1:16:37"]),
+                    row("Kirby's Adventure", &["1:07:38", "2:24:16"]),
+                    row("Metroid", &["27:29", "2:51:45"]),
+                    row("Power Blade", &["21:24", "3:13:10"]),
+                    row("Shadow of the Ninja", &["17:05", "3:30:16"]),
+                    row("Shatterhand", &["30:42", "4:00:58"]),
+                    row("Vice: Project Doom", &["20:17", "4:21:16"]),
+                ],
+            )
+        };
+        let mut m = tracker();
+        let min = |x: i64| x * 60_000;
+        for k in 0..4 {
+            m.observe(
+                &pass("Ill", "Journey to Silius"),
+                min(34 + k),
+                Some(min(32 + k)),
+            );
+        }
+        assert_eq!(m.slots.len(), 10);
+        let odd = pass("Ili", "Journey to Sillus");
+        // The reading that did it: not the name its own slot carries, and
+        // one a slot further down answers to.
+        assert!(m.shifted(&odd.rows));
+        let (placing, superseded) = m.align(&odd.rows);
+        assert!(
+            placing
+                .iter()
+                .enumerate()
+                .all(|(i, s)| s.is_none_or(|j| j == i)),
+            "{placing:?}"
+        );
+        assert_eq!(placing[1], Some(1), "Duck Tales is on its own slot");
+        assert!(superseded.is_empty());
+        m.observe(&odd, min(38), Some(min(36)));
+        m.observe(&pass("Ill", "Journey to Silius"), min(39), Some(min(37)));
+        assert_eq!(
+            m.slots.len(),
+            10,
+            "no slot was made for a row that moved nowhere"
+        );
     }
 
     /// A tracker on the Big 20 roster: the race board, ordered, with the

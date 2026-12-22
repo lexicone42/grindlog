@@ -4139,6 +4139,12 @@ pub async fn run(cfg: Config) -> Result<()> {
                         .unwrap_or_else(|| "calibration".into());
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = g.save(dir.join(format!("timer-{frame_idx}.png")));
+                    // And the luma crop the learned readers are given, which
+                    // is not the brightest-channel one tesseract gets: what a
+                    // net declined is looked at in the pixels it saw.
+                    if dump.as_deref() == Some("all") {
+                        let _ = g_luma.save(dir.join(format!("luma-{frame_idx}.png")));
+                    }
                     debug!(
                         "timer crop {frame_idx} dumped; otsu would pick {:?}, configured {}",
                         ocr::otsu_threshold(&g),

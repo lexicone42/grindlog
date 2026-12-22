@@ -1220,7 +1220,15 @@ to look, and for that there are two uses:
   the observation log's `reader` field), in the probe and the locked
   path alike. The print is parsed strictly (`gread::parse_print`:
   LiveSplit's forms and nothing else), because a glyph reading that lost
-  its point must not become a time.
+  its point must not become a time. One lost point is put back
+  (`gread::restore_point`): colon parts ending in four digits, "45:0636"
+  for 45:06.36, which spell nothing else LiveSplit prints, and only when
+  every glyph read at 0.99 or better. The point is the faintest glyph over
+  a textured ground, and the marathon total lost it on a fifth of its
+  frames; measured against the clock the plain readings agree on, such a
+  reading was right 119 times in 120 at that floor and 246 in 342 at the
+  reader's own 0.5. The finder does not ask: a split cell that lost a
+  colon would come back as a time.
 - **A finder.** When no configured crop reads a timer on a probe frame and
   nothing holds the lock, every fourth probe scans the capture in strips
   for the tallest digit band that reads as a time, which is the run timer
