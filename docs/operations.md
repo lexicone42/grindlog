@@ -113,6 +113,13 @@ scripts `curl`, `jq` and `flock`, and `deploy-site.sh` the AWS CLI.
   Otsu would pick against the configured one, for threshold tuning against
   real pixels. `NG_DUMP_TIMER=all` saves every frame: the glyph-reader
   training corpus described under *Reading the timer with templates* on this page.
+  With `all` the luma crop goes beside each one as `luma-<frame>.png`: what
+  the learned readers are given (tesseract gets the brightest channel).
+  `NG_GREAD_CROPS=<that directory> cargo test --release
+  diagnoses_a_directory_of_crops -- --ignored --nocapture` then says, crop
+  by crop, what the geometry-free reader made of it and why it declined
+  the ones it did: no contrast, a band cut by which edge of the crop, a
+  glyph under the confidence floor, or glyphs that spell no time.
 - `glyph reader declined N of the last M timer frames` in the log (checked
   per 600 frames, emitted when declines outnumber hits) means the templates
   do not cover what is on screen, a new theme or font; tesseract is reading

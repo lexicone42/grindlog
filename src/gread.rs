@@ -185,6 +185,43 @@ pub fn tiles(crop: &GrayImage, tile: [u32; 2]) -> Option<(Vec<GrayImage>, InkBox
     Some((glyph_tiles(&norm, &bx, &runs, tile), bx))
 }
 
+/// A reading whose point was not cut as a glyph, with the point put back:
+/// colon parts, the last of them four digits ("45:0636" is "45:06.36").
+/// LiveSplit prints no part of four digits, so the glyphs spell nothing
+/// else; a reading with no colon ("27391") is still not a time, since
+/// nothing says where its parts divide. The point is the smallest glyph of
+/// a timer and the faintest over a textured ground: on 2026-12-21 it was
+/// missed on 136 of 696 crops of the marathon total.
+///
+/// What it cannot tell is a timer that prints no hundredths and lost a
+/// colon ("0:2705" for 0:27:05, put back as 27.05 s): the reader asks only
+/// for the configured timer crop, never for a strip of the pane (the
+/// finder reads strictly), and a reading that far from the clock is one the
+/// smoothed clock refuses like any other misread.
+///
+/// Only for a reading every glyph of which is all but certain
+/// ([`POINT_CONFIDENCE`]): a frame that loses its point has often lost more.
+/// Over two five-minute windows of the marathon total (2026-12-21 on a dark
+/// ground, 2026-12-18 over the pale picture behind Kirby's Adventure),
+/// scored against the clock the plain readings agree on, a reading with its
+/// point put back was wrong 7 times in 127 and 89 in 215 at the reader's own
+/// floor of 0.5, and 1 in 77 and 0 in 43 at 0.99; a plain reading, 1 in 558
+/// and 1 in 168.
+pub const POINT_CONFIDENCE: f32 = 0.99;
+
+/// See [`POINT_CONFIDENCE`] for when the reader asks.
+pub fn restore_point(text: &str) -> Option<String> {
+    if text.contains('.') {
+        return None;
+    }
+    let (head, last) = text.rsplit_once(':')?;
+    if last.len() != 4 || !last.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let restored = format!("{head}:{}.{}", &last[..2], &last[2..]);
+    parse_print(&restored).map(|_| restored)
+}
+
 /// A time as LiveSplit prints it, strictly: an optional minus, one to
 /// three colon parts of at most two digits (the later ones exactly two and
 /// under sixty), and exactly two fraction digits, or none at all for a timer
@@ -278,6 +315,17 @@ impl AnyReader {
     /// glyph is read with too little confidence, or the glyphs do not
     /// spell a time as LiveSplit prints one.
     pub fn read(&self, crop: &GrayImage) -> Option<Reading> {
+        self.read_print(crop, true)
+    }
+
+    /// The reading as printed, and nothing put back: what the finder asks
+    /// of a strip of the pane, where a split's "1:02:33" that lost a colon
+    /// would come back from [`restore_point`] as a time of a minute.
+    fn read_strict(&self, crop: &GrayImage) -> Option<Reading> {
+        self.read_print(crop, false)
+    }
+
+    fn read_print(&self, crop: &GrayImage, restore: bool) -> Option<Reading> {
         let (tiles, bx) = tiles(crop, self.tile())?;
         let h = bx.height();
         if !(MIN_BAND..=MAX_BAND).contains(&h) {
@@ -295,7 +343,11 @@ impl AnyReader {
         if confidence < self.min_confidence || text.is_empty() {
             return None;
         }
-        parse_print(&text)?;
+        let text = match parse_print(&text) {
+            Some(_) => text,
+            None if restore && confidence >= POINT_CONFIDENCE => restore_point(&text)?,
+            None => return None,
+        };
         let text = text.trim_start_matches('-').to_string();
         Some(Reading {
             text,
@@ -326,7 +378,7 @@ impl AnyReader {
         loop {
             let sh = strip.min(h - y);
             let crop = image::imageops::crop_imm(region, 0, y, w, sh).to_image();
-            if let Some(r) = self.read(&crop) {
+            if let Some(r) = self.read_strict(&crop) {
                 if let Some(ms) = parse_print(&r.text).filter(|m| *m >= 0) {
                     let ink = (r.ink.0, r.ink.1 + y, r.ink.2, r.ink.3);
                     if best.as_ref().is_none_or(|b| ink.3 > b.ink.3) {
@@ -371,6 +423,27 @@ pub fn crop_around(ink: (u32, u32, u32, u32), region: (u32, u32)) -> (u32, u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The point goes back only where the glyphs can spell nothing else:
+    /// colon parts, the last of four digits, and a time once it is back.
+    #[test]
+    fn a_lost_point_is_put_back_only_before_four_last_digits() {
+        assert_eq!(restore_point("45:0636").as_deref(), Some("45:06.36"));
+        assert_eq!(restore_point("1:38:2155").as_deref(), Some("1:38:21.55"));
+        assert_eq!(restore_point("5:0012").as_deref(), Some("5:00.12"));
+        // No colon: nothing says where the parts divide.
+        assert_eq!(restore_point("27391"), None);
+        assert_eq!(restore_point("0636"), None);
+        // Not four digits after the last colon, or already pointed.
+        assert_eq!(restore_point("45:063"), None);
+        assert_eq!(restore_point("45:06361"), None);
+        assert_eq!(restore_point("45:06.36"), None);
+        assert_eq!(restore_point("45:06"), None);
+        // Not a time with the point back: seconds of sixty or more, a
+        // part of three digits.
+        assert_eq!(restore_point("45:6636"), None);
+        assert_eq!(restore_point("145:0636"), None);
+    }
 
     fn canvas(w: u32, h: u32, strokes: &[(u32, u32, u32, u32)]) -> GrayImage {
         let mut img = GrayImage::from_pixel(w, h, Luma([20]));
@@ -466,6 +539,163 @@ mod tests {
 }
 
 #[cfg(test)]
+mod crop_diagnosis {
+    use super::*;
+
+    /// Why the reader declines what it declines, over a directory of crops
+    /// (`luma-<frame>.png`, what a replay with `NG_DUMP_TIMER=all` leaves
+    /// in `calibration/`):
+    ///
+    ///     NG_GREAD_CROPS=replays/<label>/calibration cargo test --release \
+    ///       diagnoses_a_directory_of_crops -- --ignored --nocapture
+    ///
+    /// One line a crop: the band, each glyph with its probability, and the
+    /// verdict (read, no band, band out of range, a glyph under the floor,
+    /// not a time); then the count of each. `NG_GREAD_ONLY=declined` prints
+    /// only the crops not read.
+    #[test]
+    #[ignore = "needs NG_GREAD_CROPS=<a directory of luma-<frame>.png>"]
+    fn diagnoses_a_directory_of_crops() {
+        let Ok(dir) = std::env::var("NG_GREAD_CROPS") else {
+            return;
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let r = AnyReader::load(&root.join("assets/timer_ocr_any.json")).expect("weights");
+        let only_declined = std::env::var("NG_GREAD_ONLY").is_ok_and(|v| v == "declined");
+        let mut files: Vec<(u64, std::path::PathBuf)> = std::fs::read_dir(&dir)
+            .expect("NG_GREAD_CROPS")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|p| {
+                let n = p
+                    .file_name()?
+                    .to_str()?
+                    .strip_prefix("luma-")?
+                    .strip_suffix(".png")?
+                    .parse()
+                    .ok()?;
+                Some((n, p))
+            })
+            .collect();
+        files.sort();
+        let mut tally: std::collections::BTreeMap<String, u32> = Default::default();
+        for (n, p) in files {
+            let crop = image::open(&p).expect("png").to_luma8();
+            if let Some(read) = r.read(&crop) {
+                // Said apart: a reading whose point was put back.
+                let raw: String = tiles(&crop, r.tile())
+                    .map(|(t, _)| {
+                        t.iter()
+                            .map(|t| r.weights.read_tile(t.as_raw()).0)
+                            .filter(|c| *c != '_')
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let verdict = if raw.contains('.') {
+                    "read"
+                } else {
+                    "read, point restored"
+                };
+                if !only_declined {
+                    println!(
+                        "CROP {n} {verdict}: {:?} conf {:.3}",
+                        read.text, read.confidence
+                    );
+                }
+                *tally.entry(verdict.to_string()).or_insert(0) += 1;
+                continue;
+            }
+            let (verdict, detail) = match tiles(&crop, r.tile()) {
+                None => {
+                    // Why not: no contrast, no inked band, or one cut by
+                    // which edge of the crop.
+                    let why = match normalise(&crop) {
+                        None => "no contrast".to_string(),
+                        Some(norm) => match ink_box(&norm, None) {
+                            None => "no ink box".to_string(),
+                            Some(bx) => {
+                                let (w, h) = norm.dimensions();
+                                let mut edges = Vec::new();
+                                if bx.top == 0 {
+                                    edges.push("top");
+                                }
+                                if bx.bottom >= h {
+                                    edges.push("bottom");
+                                }
+                                if bx.left <= bx.edge_left {
+                                    edges.push("left");
+                                }
+                                if bx.right >= bx.edge_right {
+                                    edges.push("right");
+                                }
+                                if edges.is_empty() && glyph_runs(&norm, &bx).is_empty() {
+                                    edges.push("no glyphs");
+                                }
+                                format!(
+                                    "band {}..{} x {}..{} of {w}x{h} cut at {}",
+                                    bx.top,
+                                    bx.bottom,
+                                    bx.left,
+                                    bx.right,
+                                    edges.join("+")
+                                )
+                            }
+                        },
+                    };
+                    ("no band".to_string(), why)
+                }
+                Some((tiles, bx)) => {
+                    let h = bx.height();
+                    let glyphs: Vec<(char, f32)> = tiles
+                        .iter()
+                        .map(|t| r.weights.read_tile(t.as_raw()))
+                        .collect();
+                    let text: String = glyphs.iter().map(|g| g.0).filter(|c| *c != '_').collect();
+                    let detail = format!(
+                        "band {}..{} of {} | {}",
+                        bx.top,
+                        bx.bottom,
+                        crop.height(),
+                        glyphs
+                            .iter()
+                            .map(|(c, p)| format!("{c}{:.2}", p))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                    let low: Vec<usize> = (0..glyphs.len())
+                        .filter(|i| glyphs[*i].1 < r.min_confidence)
+                        .collect();
+                    let verdict = if !(MIN_BAND..=MAX_BAND).contains(&h) {
+                        "band out of range".to_string()
+                    } else if !low.is_empty() {
+                        // Which glyphs: only ones after the point, or others.
+                        let point = glyphs.iter().position(|g| g.0 == '.');
+                        if point.is_some_and(|p| low.iter().all(|i| *i > p))
+                            && parse_print(&text).is_some()
+                        {
+                            "low glyph after the point only".to_string()
+                        } else {
+                            "low glyph".to_string()
+                        }
+                    } else if parse_print(&text).is_none() {
+                        "not a time".to_string()
+                    } else {
+                        "read".to_string()
+                    };
+                    (verdict, format!("{text:?} {detail}"))
+                }
+            };
+            if !(only_declined && verdict == "read") {
+                println!("CROP {n} {verdict}: {detail}");
+            }
+            *tally.entry(verdict).or_insert(0) += 1;
+        }
+        for (v, n) in tally {
+            println!("{n:6}  {v}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod pane_fixtures {
     use super::*;
 
@@ -479,6 +709,27 @@ mod pane_fixtures {
         image::open(root.join("tests/fixtures/pane").join(name))
             .expect("the fixture")
             .to_luma8()
+    }
+
+    /// The marathon total of 2026-12-21 as the replay's crop holds it, twice,
+    /// five seconds apart, the point not cut as a glyph in either: every
+    /// digit of the first is certain and it reads with its point put back;
+    /// the last digit of the second is not (0.79), and it is declined as it
+    /// always was.
+    #[test]
+    fn a_lost_point_is_put_back_only_under_certain_digits() {
+        let r = reader();
+        let sure = r.read(&pane("marathon-total-2026-12-21-point-lost.png"));
+        assert_eq!(
+            sure.as_ref().map(|x| x.text.as_str()),
+            Some("45:06.36"),
+            "{sure:?}"
+        );
+        assert!(sure.is_some_and(|x| x.confidence >= POINT_CONFIDENCE));
+        assert_eq!(
+            r.read(&pane("marathon-total-2026-12-21-point-lost-unsure.png")),
+            None
+        );
     }
 
     /// The capture's union crop of the two panes no layout fitted, an hour
