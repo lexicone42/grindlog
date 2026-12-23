@@ -217,7 +217,11 @@ So a row not yet filed is filed from its last reading alone
 three things: **the board resets** (`Marathon::board_reset`: two rows or
 more this tracker filed read exactly their comparisons on one pass, and
 not one still reads what it was filed at), **the board is let go** for
-another (three passes of somebody else's board), or **the broadcast or the
+another (three passes of somebody else's board, which the pane pass goes
+on reading for while a marathon is in force even after the timer's lock
+has gone dark: `pane_read_due` in `app.rs`; tied to the lock, a
+timer-held one let go at the event's end left nothing reading the board
+and the marathon in force to the end of the broadcast), or **the broadcast or the
 recording ends** (`Marathon::close`, which until this did nothing for an
 Arcathlon). And only where three readings that have nothing to do with
 each other agree:
