@@ -1208,7 +1208,12 @@ lower than every configured crop, and five broadcasts recorded nothing.
 
 `src/gread.rs` is the geometry-free reader from the sibling `timer-ocr`
 project, with its net in `assets/timer_ocr_any.json` (`[timer]
-any_weights`), trained on glyph tiles cut from six channels' footage. A
+any_weights`), trained on glyph tiles cut from six channels' footage and,
+since 2026-12-23 (the project's `models-g4`), four days of the Arcathlon's
+marathon total labelled from its own clock (`timer-ocr glabel`). On a
+fifth day held out, 2026-12-21, wrong readings went from 43 to 21 of
+26,300; in the bot's replay of that day the frames left to tesseract went
+from 1,087 to 537. A
 timer is cut into its glyphs by their own ink: each glyph is a run of
 inked columns in the digit band, a run as wide as two digits is split
 where the ink is faintest, and each glyph becomes a tile centred on it,
