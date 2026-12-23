@@ -2596,6 +2596,23 @@ const HELD_CLOSE_MS: i64 = 90 * 1000;
 /// the clock follows accepted readings to within a frame.
 const CLIPPED_AGREES_MS: i64 = 1_000;
 
+/// Is the pane's slow re-read due on this frame?
+///
+/// While a layout holds the lock, and also while a marathon is in force
+/// with none holding it. A marathon ends when the board that replaces its
+/// own has been read `MARATHON_LET_GO` times, and only a pane pass reads
+/// it. Under a lock the board granted the passes never stop, since the
+/// timer does not judge that lock; under one the TIMER holds, the event's
+/// end takes the total off the screen, the lock goes dark, and with the
+/// pass tied to the lock nothing read a board again: the marathon stayed in
+/// force to the end of the broadcast and the last game, finished on the
+/// pass before, was never filed (2026-12-18 replayed with a crop that read
+/// its total: nine of ten, "held by a marathon board" for 45 minutes). The
+/// pass reads where the last lock stood, which is where the board was.
+fn pane_read_due(locked: bool, marathon_active: bool, since_ms: i64, every_ms: i64) -> bool {
+    (locked || marathon_active) && since_ms >= every_ms
+}
+
 /// Track a board whose `[[games]]` entry asks for `mode = "board"`: the rows
 /// are different games run back to back, and a row that gains a time is a
 /// finished run of that game (see [`crate::marathon`]). Returns whether a
@@ -5735,7 +5752,12 @@ pub async fn run(cfg: Config) -> Result<()> {
             10_000
         };
         let mut adopt: Option<PaneGeometry> = None;
-        if lock.locked() && t - last_sob_read_t >= pane_read_every {
+        if pane_read_due(
+            lock.locked(),
+            marathon_active,
+            t - last_sob_read_t,
+            pane_read_every,
+        ) {
             last_sob_read_t = t;
             if !settled {
                 provisional_reads += 1;
@@ -8702,6 +8724,20 @@ mod tests {
         assert_eq!(board_hold(false, false, false), None);
         assert_eq!(board_hold(true, true, true), Some("a marathon board"));
         assert_eq!(board_hold(false, false, true), Some("the board lock"));
+    }
+
+    /// The pane is re-read on its cadence under a lock, and under a marathon
+    /// in force when the lock has gone: that pass is the only thing that
+    /// can see the board that ends it.
+    #[test]
+    fn the_pane_is_read_without_a_lock_while_a_marathon_is_in_force() {
+        assert!(pane_read_due(true, false, 60_000, 60_000));
+        assert!(pane_read_due(false, true, 60_000, 60_000));
+        assert!(
+            !pane_read_due(false, false, 600_000, 60_000),
+            "probing, no marathon"
+        );
+        assert!(!pane_read_due(true, true, 59_999, 60_000), "not yet");
     }
 
     /// The other-game count is said when it moves toward the drop and when
