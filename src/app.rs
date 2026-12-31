@@ -2613,6 +2613,35 @@ fn pane_read_due(locked: bool, marathon_active: bool, since_ms: i64, every_ms: i
     (locked || marathon_active) && since_ms >= every_ms
 }
 
+/// How often the layouts are probed while an event board nobody tracks
+/// holds the timer and no layout holds the lock.
+const HELD_PROBE_EVERY_MS: i64 = 10_000;
+
+/// Does this frame's probe wait, an event board holding the timer?
+///
+/// Under such a board nothing is recorded whatever the probe finds: a lock
+/// is worth having only for the cheap frames it gives and for the pane pass
+/// that sees the board go. And the probe is at its dearest there. Every
+/// layout's crop and an offset of each lie over rows of times, each has a
+/// digit band, so none is skipped as empty and tesseract reads two or three
+/// a frame: about 0.76 s of work a frame against seven frames a second of
+/// stream. On a day the total takes no lock (2026-12-22: the pane sits
+/// where no crop holds it whole) that is the whole marathon: the live bot
+/// spent 5,858 s of a 6,500 s session probing (31,229 tesseract calls), and
+/// the nightly self-audit of the same broadcast ran at 0.45 frames a second
+/// and was not done in seven hours. A probe of that scene is some eleven
+/// tesseract calls, so one every two seconds was tried and is still most of
+/// a core; and a lock taken under the board lasts about ten seconds before
+/// the total clips or goes dark again, so it is not worth chasing. One
+/// probe every ten seconds finds the tracked game's timer within the half
+/// minute after the event, and the board itself is watched by the pane
+/// pass, which keeps its cadence under a board in force with or without a
+/// lock (`pane_read_due`). Not while a run is open: its timer is being
+/// looked for on every frame for a reason.
+fn held_probe_waits(board_held: bool, running: bool, since_ms: i64) -> bool {
+    board_held && !running && since_ms < HELD_PROBE_EVERY_MS
+}
+
 /// Track a board whose `[[games]]` entry asks for `mode = "board"`: the rows
 /// are different games run back to back, and a row that gains a time is a
 /// finished run of that game (see [`crate::marathon`]). Returns whether a
@@ -3617,6 +3646,9 @@ pub async fn run(cfg: Config) -> Result<()> {
     // Consecutive probe frames skipped as static; capped so a frozen timer
     // is still found.
     let mut static_probe_skips: u32 = 0;
+    // When the layouts were last probed, for the slow watch kept under an
+    // event board (`held_probe_waits`).
+    let mut last_held_probe_t: i64 = i64::MIN / 2;
     // Lock quality: reads judged per 60 frames, and consecutive reads whose
     // glyphs touched the crop edge.
     // The splits column as of its last read, and what it said: while the
@@ -4391,6 +4423,12 @@ pub async fn run(cfg: Config) -> Result<()> {
                     }
                 }
             }
+        } else if held_probe_waits(untracked.in_force(), running, t - last_held_probe_t) {
+            // An event board holds the timer and no layout holds the lock:
+            // the probe keeps a slow watch (see `held_probe_waits`). Counted
+            // and logged as the unchanged frame's skip is.
+            frame_static = true;
+            session_counts.ocr_skipped += 1;
         } else if !running
             && static_probe_skips < 3
             && prev_bright
@@ -4408,6 +4446,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         } else {
             let probe_t0 = Instant::now();
             static_probe_skips = 0;
+            last_held_probe_t = t;
             let mut to_read: Vec<usize> = Vec::new();
             for (ci, c) in cands.iter().enumerate() {
                 let base = c.off == (0, 0) && c.regs.timer.2 > 0;
@@ -5754,7 +5793,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         let mut adopt: Option<PaneGeometry> = None;
         if pane_read_due(
             lock.locked(),
-            marathon_active,
+            marathon_active || untracked.in_force(),
             t - last_sob_read_t,
             pane_read_every,
         ) {
@@ -8738,6 +8777,20 @@ mod tests {
             "probing, no marathon"
         );
         assert!(!pane_read_due(true, true, 59_999, 60_000), "not yet");
+    }
+
+    /// Under an event board the probe runs once in two seconds, and on every
+    /// frame again the moment the board goes or a run is open.
+    #[test]
+    fn the_probe_keeps_a_slow_watch_under_an_event_board() {
+        assert!(held_probe_waits(true, false, 0));
+        assert!(held_probe_waits(true, false, HELD_PROBE_EVERY_MS - 1));
+        // And the board is watched meanwhile: the pane pass is due on its
+        // cadence under a board in force, lock or no lock.
+        assert!(pane_read_due(false, true, 60_000, 60_000));
+        assert!(!held_probe_waits(true, false, HELD_PROBE_EVERY_MS), "due");
+        assert!(!held_probe_waits(false, false, 0), "no board: every frame");
+        assert!(!held_probe_waits(true, true, 0), "a run is open");
     }
 
     /// The other-game count is said when it moves toward the drop and when

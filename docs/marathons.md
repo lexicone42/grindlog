@@ -293,6 +293,14 @@ Three rules, none of them configuration:
   marathon often reads no header at all, and on 2026-12-14 that kept the
   board up nine minutes into an 11:48 run and over the three resets before
   it. No event board in the 226 board logs on the box shows such a number.
+  While the board is up and no layout holds the lock, the layouts are
+  probed once in ten seconds, not on every frame (`held_probe_waits` in
+  `app.rs`), and the pane pass keeps its cadence without a lock
+  (`pane_read_due`). A probe of this scene is some eleven tesseract
+  calls, every crop lying over a row of times; on 2026-12-23 the live bot
+  spent 10,143 s of a three-hour session probing, and the self-audit of
+  the day before ran at 0.45 frames a second for nine hours and did not
+  finish.
   Nothing else lets it go but the end of the broadcast. A header nothing can
   place over rows without names says nothing, because that is how this
   board reads under crops that do not fit it ("In #6 ee" for "Arcathlon
